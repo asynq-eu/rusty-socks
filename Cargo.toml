@@ -29,7 +29,7 @@ time = "=0.3.47"
 
 # Native-only (binary server): not used when building for wasm32-unknown-unknown
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-uuid = { version = "=1.17.0", features = ["v4", "serde"] }
+uuid = { version = "=1.23.0", features = ["v4", "serde"] }
 jsonwebtoken = { version = "=10.3.0", features = ["aws_lc_rs"] }
 tokio = { version = "=1.45.1", features = ["full"] }
 warp = { version = "=0.3.7", features = ["tls"] }
