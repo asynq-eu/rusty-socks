@@ -48,7 +48,7 @@ ring = "=0.17.12"
 # WASM-only (Cloudflare Worker): used when building for wasm32-unknown-unknown
 # jsonwebtoken with rust_crypto (pure Rust) for wasm32; aws_lc_rs does not compile for wasm32
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-worker = "0.7"
+worker = "0.8"
 wasm-bindgen = "0.2"
 getrandom = { version = "0.2", features = ["js"] }
 console_error_panic_hook = "0.1"
