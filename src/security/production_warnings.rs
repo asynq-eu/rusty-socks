@@ -215,7 +215,7 @@ impl ProductionChecker {
         }
         
         // Check for obvious patterns (repeated characters, sequential)
-        if secret.chars().all(|c| c == secret.chars().next().unwrap()) {
+        if secret.chars().next().is_some_and(|first| secret.chars().all(|c| c == first)) {
             return true; // All same character
         }
         

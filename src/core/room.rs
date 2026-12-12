@@ -1,5 +1,4 @@
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 use tokio::sync::RwLock;
 use uuid::Uuid;
 
@@ -178,13 +177,33 @@ impl Room {
     }
 }
 
+pub(crate) struct RoomState {
+    rooms: HashMap<String, Room>,
+    client_rooms: HashMap<String, HashSet<String>>,
+}
+
+impl RoomState {
+    pub(crate) fn join(&mut self, client_id: String, room_id: String) -> Result<()> {
+        let room = self.rooms.get_mut(&room_id).ok_or(RustySocksError::RoomNotFound)?;
+        room.add_member(client_id.clone())?;
+        self.client_rooms.entry(client_id).or_default().insert(room_id);
+        Ok(())
+    }
+
+    pub(crate) fn remove_client(&mut self, client_id: &str) {
+        if let Some(ids) = self.client_rooms.remove(client_id) {
+            for id in ids {
+                if let Some(room) = self.rooms.get_mut(&id) {
+                    room.remove_member(client_id);
+                }
+            }
+        }
+    }
+}
+
 /// Manages all active rooms in the server
 pub struct RoomManager {
-    /// Map of room ID to room instance
-    rooms: Arc<RwLock<HashMap<String, Room>>>,
-    /// Map of client ID to set of room IDs they're in
-    client_rooms: Arc<RwLock<HashMap<String, HashSet<String>>>>,
-    /// Default room that all clients join
+    pub(crate) state: RwLock<RoomState>,
     default_room_id: String,
 }
 
@@ -198,8 +217,10 @@ impl RoomManager {
         rooms.insert(default_room_id.clone(), default_room);
 
         Self {
-            rooms: Arc::new(RwLock::new(rooms)),
-            client_rooms: Arc::new(RwLock::new(HashMap::new())),
+            state: RwLock::new(RoomState {
+                rooms,
+                client_rooms: HashMap::new(),
+            }),
             default_room_id,
         }
     }
@@ -212,7 +233,7 @@ impl RoomManager {
         };
 
         let room_id = room.id.clone();
-        self.rooms.write().await.insert(room_id.clone(), room);
+        self.state.write().await.rooms.insert(room_id.clone(), room);
 
         Ok(room_id)
     }
@@ -223,12 +244,12 @@ impl RoomManager {
             return Err(RustySocksError::CannotDeleteDefaultRoom);
         }
 
-        let mut rooms = self.rooms.write().await;
+        let mut state = self.state.write().await;
+        let rooms = &mut state.rooms;
         if let Some(room) = rooms.remove(room_id) {
             // Remove all members from the room
-            let mut client_rooms = self.client_rooms.write().await;
             for member_id in room.members {
-                if let Some(rooms_set) = client_rooms.get_mut(&member_id) {
+                if let Some(rooms_set) = state.client_rooms.get_mut(&member_id) {
                     rooms_set.remove(room_id);
                 }
             }
@@ -246,23 +267,7 @@ impl RoomManager {
 
     /// Adds a client to a room atomically (TOCTOU-safe)
     pub async fn join_room_atomic(&self, client_id: String, room_id: String) -> Result<()> {
-        // SECURITY: Hold both locks simultaneously to prevent TOCTOU race conditions
-        let mut rooms = self.rooms.write().await;
-        let mut client_rooms = self.client_rooms.write().await;
-        
-        // Check and add to room members
-        let room = rooms
-            .get_mut(&room_id)
-            .ok_or(RustySocksError::RoomNotFound)?;
-        room.add_member(client_id.clone())?;
-
-        // Track client's rooms (both locks still held)
-        client_rooms
-            .entry(client_id)
-            .or_insert_with(HashSet::new)
-            .insert(room_id);
-
-        Ok(())
+        self.state.write().await.join(client_id, room_id)
     }
 
     /// Removes a client from a room (DEPRECATED: use leave_room_atomic to avoid TOCTOU)
@@ -273,9 +278,8 @@ impl RoomManager {
 
     /// Removes a client from a room atomically (TOCTOU-safe)
     pub async fn leave_room_atomic(&self, client_id: &str, room_id: &str) -> Result<()> {
-        // SECURITY: Hold both locks simultaneously to prevent TOCTOU race conditions
-        let mut rooms = self.rooms.write().await;
-        let mut client_rooms = self.client_rooms.write().await;
+        let mut state = self.state.write().await;
+        let rooms = &mut state.rooms;
         
         // Remove from room members
         let room = rooms
@@ -283,11 +287,10 @@ impl RoomManager {
             .ok_or(RustySocksError::RoomNotFound)?;
         room.remove_member(client_id);
 
-        // Update client's rooms (both locks still held)
-        if let Some(rooms_set) = client_rooms.get_mut(client_id) {
+        if let Some(rooms_set) = state.client_rooms.get_mut(client_id) {
             rooms_set.remove(room_id);
             if rooms_set.is_empty() {
-                client_rooms.remove(client_id);
+                state.client_rooms.remove(client_id);
             }
         }
 
@@ -297,7 +300,7 @@ impl RoomManager {
     /// Check user permissions atomically to prevent TOCTOU race conditions
     pub async fn check_user_send_permission_atomic(&self, user_id: &str, room_id: &str) -> Result<bool> {
         // SECURITY: Hold read lock during entire check to prevent TOCTOU
-        let rooms = self.rooms.read().await;
+        let rooms = &self.state.read().await.rooms;
         
         // Get room once and check everything
         let room = rooms.get(room_id).ok_or(RustySocksError::RoomNotFound)?;
@@ -339,7 +342,7 @@ impl RoomManager {
     /// Check user moderation permissions atomically to prevent TOCTOU race conditions
     pub async fn check_user_moderation_permission_atomic(&self, user_id: &str, room_id: &str, required_permission: crate::auth::user::Permission) -> Result<bool> {
         // SECURITY: Hold read lock during entire check to prevent TOCTOU
-        let rooms = self.rooms.read().await;
+        let rooms = &self.state.read().await.rooms;
         
         // Get room once and check everything
         let room = rooms.get(room_id).ok_or(RustySocksError::RoomNotFound)?;
@@ -361,33 +364,20 @@ impl RoomManager {
 
     /// Removes a client from all rooms (e.g., on disconnect)
     pub async fn remove_client(&self, client_id: &str) -> Result<()> {
-        let client_rooms = self
-            .client_rooms
-            .write()
-            .await
-            .get(client_id)
-            .cloned()
-            .unwrap_or_default();
-
-        for room_id in client_rooms {
-            self.leave_room(client_id, &room_id).await?;
-        }
-
+        self.state.write().await.remove_client(client_id);
         Ok(())
     }
 
     /// Gets all members of a room
     pub async fn get_room_members(&self, room_id: &str) -> Result<Vec<String>> {
-        let rooms = self.rooms.read().await;
+        let rooms = &self.state.read().await.rooms;
         let room = rooms.get(room_id).ok_or(RustySocksError::RoomNotFound)?;
         Ok(room.members.iter().cloned().collect())
     }
 
     /// Gets all rooms a client is in
     pub async fn get_client_rooms(&self, client_id: &str) -> Vec<String> {
-        self.client_rooms
-            .read()
-            .await
+        self.state.read().await.client_rooms
             .get(client_id)
             .map(|rooms| rooms.iter().cloned().collect())
             .unwrap_or_default()
@@ -395,9 +385,7 @@ impl RoomManager {
 
     /// Lists all available rooms
     pub async fn list_rooms(&self) -> Vec<(String, String, usize)> {
-        self.rooms
-            .read()
-            .await
+        self.state.read().await.rooms
             .values()
             .map(|room| (room.id.clone(), room.name.clone(), room.member_count()))
             .collect()
@@ -416,7 +404,7 @@ impl RoomManager {
     
     /// Check if user is in a specific room
     pub async fn is_user_in_room(&self, user_id: &str, room_id: &str) -> Result<bool> {
-        let rooms = self.rooms.read().await;
+        let rooms = &self.state.read().await.rooms;
         match rooms.get(room_id) {
             Some(room) => Ok(room.members.contains(user_id)),
             None => Err(RustySocksError::RoomNotFound),
@@ -425,39 +413,21 @@ impl RoomManager {
     
     /// Check if user is banned from a room
     pub async fn is_user_banned(&self, user_id: &str, room_id: &str) -> Result<bool> {
-        let rooms = self.rooms.read().await;
-        match rooms.get(room_id) {
-            Some(room) => {
-                if let Some(ban_expiry) = room.banned_users.get(user_id) {
-                    // Check if ban is permanent (None) or still active
-                    Ok(ban_expiry.is_none() || ban_expiry.unwrap() > chrono::Utc::now())
-                } else {
-                    Ok(false)
-                }
-            }
-            None => Err(RustySocksError::RoomNotFound),
-        }
+        let state = self.state.read().await;
+        let room = state.rooms.get(room_id).ok_or(RustySocksError::RoomNotFound)?;
+        Ok(room.is_banned(user_id))
     }
     
     /// Check if user is muted in a room
     pub async fn is_user_muted(&self, user_id: &str, room_id: &str) -> Result<bool> {
-        let rooms = self.rooms.read().await;
-        match rooms.get(room_id) {
-            Some(room) => {
-                if let Some(mute_expiry) = room.muted_users.get(user_id) {
-                    // Check if mute is permanent (None) or still active
-                    Ok(mute_expiry.is_none() || mute_expiry.unwrap() > chrono::Utc::now())
-                } else {
-                    Ok(false)
-                }
-            }
-            None => Err(RustySocksError::RoomNotFound),
-        }
+        let state = self.state.read().await;
+        let room = state.rooms.get(room_id).ok_or(RustySocksError::RoomNotFound)?;
+        Ok(room.is_muted(user_id))
     }
     
     /// Get user role in a specific room
     pub async fn get_user_role(&self, user_id: &str, room_id: &str) -> Result<Option<UserRole>> {
-        let rooms = self.rooms.read().await;
+        let rooms = &self.state.read().await.rooms;
         match rooms.get(room_id) {
             Some(room) => Ok(room.user_roles.get(user_id).cloned()),
             None => Err(RustySocksError::RoomNotFound),
@@ -466,7 +436,8 @@ impl RoomManager {
     
     /// Ban user from room
     pub async fn ban_user(&self, room_id: &str, user_id: &str, duration_hours: Option<u64>) -> Result<()> {
-        let mut rooms = self.rooms.write().await;
+        let mut state = self.state.write().await;
+        let rooms = &mut state.rooms;
         let room = rooms.get_mut(room_id).ok_or(RustySocksError::RoomNotFound)?;
         
         // Calculate ban expiry
@@ -482,8 +453,7 @@ impl RoomManager {
         room.user_roles.remove(user_id);
         
         // Remove from client_rooms tracking
-        let mut client_rooms = self.client_rooms.write().await;
-        if let Some(user_rooms) = client_rooms.get_mut(user_id) {
+        if let Some(user_rooms) = state.client_rooms.get_mut(user_id) {
             user_rooms.remove(room_id);
         }
         
@@ -492,15 +462,15 @@ impl RoomManager {
     
     /// Kick user from room (temporary removal without ban)
     pub async fn kick_user(&self, room_id: &str, user_id: &str) -> Result<()> {
-        let mut rooms = self.rooms.write().await;
+        let mut state = self.state.write().await;
+        let rooms = &mut state.rooms;
         let room = rooms.get_mut(room_id).ok_or(RustySocksError::RoomNotFound)?;
         
         // Remove from room (but keep role for potential rejoin)
         room.members.remove(user_id);
         
         // Remove from client_rooms tracking
-        let mut client_rooms = self.client_rooms.write().await;
-        if let Some(user_rooms) = client_rooms.get_mut(user_id) {
+        if let Some(user_rooms) = state.client_rooms.get_mut(user_id) {
             user_rooms.remove(room_id);
         }
         
@@ -509,7 +479,8 @@ impl RoomManager {
     
     /// Set user role in room  
     pub async fn set_user_role(&self, room_id: &str, user_id: &str, role: UserRole) -> Result<()> {
-        let mut rooms = self.rooms.write().await;
+        let mut state = self.state.write().await;
+        let rooms = &mut state.rooms;
         let room = rooms.get_mut(room_id).ok_or(RustySocksError::RoomNotFound)?;
         
         // Check if user is in room
@@ -543,8 +514,9 @@ mod tests {
         assert!(result.is_ok(), "Should be able to join existing room");
         
         // Verify user was added to both structures atomically
-        let rooms = room_manager.rooms.read().await;
-        let client_rooms = room_manager.client_rooms.read().await;
+        let state = room_manager.state.read().await;
+        let rooms = &state.rooms;
+        let client_rooms = &state.client_rooms;
         
         assert!(rooms.get(&room_id).unwrap().members.contains("user1"));
         assert!(client_rooms.get("user1").unwrap().contains(&room_id));
@@ -563,8 +535,9 @@ mod tests {
         assert!(result.is_ok(), "Should be able to leave room");
         
         // Verify user was removed from both structures atomically
-        let rooms = room_manager.rooms.read().await;
-        let client_rooms = room_manager.client_rooms.read().await;
+        let state = room_manager.state.read().await;
+        let rooms = &state.rooms;
+        let client_rooms = &state.client_rooms;
         
         assert!(!rooms.get(&room_id).unwrap().members.contains("user1"));
         assert!(!client_rooms.contains_key("user1")); // Should be removed when empty
@@ -633,8 +606,9 @@ mod tests {
         assert!(success_flag.load(Ordering::Relaxed), "All concurrent operations should succeed");
         
         // Verify final state is consistent
-        let rooms = room_manager.rooms.read().await;
-        let client_rooms = room_manager.client_rooms.read().await;
+        let state = room_manager.state.read().await;
+        let rooms = &state.rooms;
+        let client_rooms = &state.client_rooms;
         
         let room = rooms.get(&room_id).unwrap();
         

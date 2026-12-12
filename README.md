@@ -1,9 +1,10 @@
 # Rusty Socks
 
-[![CI](https://github.com/egdavid/rusty-socks/workflows/CI/badge.svg)](https://github.com/egdavid/rusty-socks/actions)
+[![Release v0.2.2](https://img.shields.io/badge/release-v0.2.2-blue.svg)](https://github.com/asynq-eu/rusty-socks/releases/tag/v0.2.2)
+[![CI](https://github.com/asynq-eu/rusty-socks/actions/workflows/rust.yml/badge.svg)](https://github.com/asynq-eu/rusty-socks/actions)
 [![Crates.io](https://img.shields.io/crates/v/rusty-socks.svg)](https://crates.io/crates/rusty-socks)
 [![Documentation](https://docs.rs/rusty-socks/badge.svg)](https://docs.rs/rusty-socks)
-[![License](https://img.shields.io/crates/l/rusty-socks.svg)](https://github.com/egdavid/rusty-socks/blob/main/LICENSE)
+[![License](https://img.shields.io/crates/l/rusty-socks.svg)](https://github.com/asynq-eu/rusty-socks/blob/main/LICENSE)
 [![Downloads](https://img.shields.io/crates/d/rusty-socks.svg)](https://crates.io/crates/rusty-socks)
 
 A high-performance, production-ready WebSocket server written in Rust, designed for real-time applications across gaming, finance, chat, and other domains requiring fast, secure communication.
@@ -29,7 +30,7 @@ A high-performance, production-ready WebSocket server written in Rust, designed 
 - **Configurable Thread Pool** - Optimize performance for your hardware
 - **Memory Protection** - Built-in safeguards against memory exhaustion
 - **Async Broadcasting** - Efficient message distribution to large user groups
-- **Resource Cleanup** - Automatic cleanup of idle connections and expired data
+- **Resource Cleanup** - Automatic cleanup of disconnected sessions and expired data
 
 ## Architecture
 
@@ -43,7 +44,7 @@ The server is built on the following components:
 
 ## Prerequisites
 
-- Rust (1.63.0 or newer)
+- Rust (stable)
 - Cargo package manager
 
 ## Installation
@@ -51,7 +52,7 @@ The server is built on the following components:
 Clone the repository and build the project:
 
 ```bash
-git clone https://github.com/egdavid/rusty-socks.git
+git clone --branch v0.2.2 https://github.com/asynq-eu/rusty-socks.git
 cd rusty-socks
 cargo build --release
 ```
@@ -66,11 +67,21 @@ Rusty Socks can be configured using environment variables:
 | RUSTY_SOCKS_PORT | Server port | 3030 |
 | RUSTY_SOCKS_MAX_CONN | Maximum connections | 100 |
 | RUSTY_SOCKS_BUFFER | Message buffer size | 1024 |
-| RUSTY_SOCKS_TIMEOUT | Connection timeout in seconds | 60 |
+| RUSTY_SOCKS_TIMEOUT | Inactivity in seconds before a disconnected session can be reclaimed | 60 |
+| RUSTY_SOCKS_OUTBOUND_CAPACITY | Maximum pending messages per WebSocket, at least 1 | 64 |
+| RUSTY_SOCKS_OUTBOUND_OVERFLOW | Queue policy, `close` or `drop_oldest` | `close` |
 | RUSTY_SOCKS_PING | Ping interval in seconds | 30 |
 | RUSTY_SOCKS_THREAD_POOL_SIZE | Number of worker threads in the pool | 4 |
 | RUSTY_SOCKS_MAX_QUEUED_TASKS | Maximum number of tasks that can be queued | 1000 |
 | RUSTY_SOCKS_JWT_SECRET | Secret key for JWT token signing | "your-secret-key" |
+
+### Slow WebSocket clients
+
+The native server gives each WebSocket its own queue. The default allows a burst of 64 pending messages plus one write in progress. This is a message count, so memory usage also depends on message size. A full queue closes only the slow connection. The server allows one second to send close code `1013` before dropping the socket.
+
+With `drop_oldest`, the server evicts the oldest queued room chat message first. It never evicts private messages, replies or control events. If every queued message is required, the server skips new room chat messages and closes the connection if a required message cannot fit.
+
+Library users can pass an `OutboundConfig` to `ServerManager::with_outbound_config`. Existing registration methods that accept a caller-owned channel keep its original behavior. Open connections survive cleanup even when idle. Incoming messages and pongs refresh the last activity time.
 
 ## Usage
 

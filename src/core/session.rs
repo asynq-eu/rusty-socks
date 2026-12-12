@@ -1,16 +1,63 @@
 use log::{debug, error};
 use std::collections::HashMap;
+use std::net::IpAddr;
+use std::sync::Weak;
+use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use warp::ws::Message as WsMessage;
 
+use crate::auth::user::User;
 use crate::core::connection::Connection;
+use crate::core::outbound::{Delivery, Outbound};
 use crate::core::message::SocketMessage;
 use crate::error::Result;
 use crate::storage::{self, message_store};
 
+pub(crate) enum Session {
+    External(Connection),
+    Socket {
+        queue: Weak<Outbound>,
+        user: Option<User>,
+        client_ip: IpAddr,
+        last_activity: Instant,
+    },
+}
+
+impl Session {
+    pub(crate) fn send(&self, message: WsMessage, delivery: Delivery) -> bool {
+        match self {
+            Self::External(conn) => conn.sender.send(message).is_ok(),
+            Self::Socket { queue, .. } => queue.upgrade().is_some_and(|q| q.send(message, delivery)),
+        }
+    }
+
+    pub(crate) fn user(&self) -> Option<&User> {
+        match self {
+            Self::External(conn) => conn.user.as_ref(),
+            Self::Socket { user, .. } => user.as_ref(),
+        }
+    }
+
+    pub(crate) fn ip(&self) -> IpAddr {
+        match self {
+            Self::External(conn) => conn.client_ip,
+            Self::Socket { client_ip, .. } => *client_ip,
+        }
+    }
+
+    fn expired(&self, timeout: Duration) -> bool {
+        match self {
+            Self::External(conn) => conn.sender.is_closed() && conn.is_stale(timeout),
+            Self::Socket { queue, last_activity, .. } => {
+                queue.strong_count() == 0 && last_activity.elapsed() > timeout
+            }
+        }
+    }
+}
+
 // Manages multiple client connections and their state
 pub struct SessionManager {
-    connections: HashMap<String, Connection>,
+    connections: HashMap<String, Session>,
     message_store: Option<storage::message_store::SharedMessageStore>,
 }
 
@@ -59,10 +106,26 @@ impl SessionManager {
         }
     }
 
+    pub(crate) fn insert(&mut self, id: String, session: Session) {
+        self.connections.insert(id, session);
+    }
+
+    pub(crate) fn session(&self, id: &str) -> Option<&Session> {
+        self.connections.get(id)
+    }
+
+    pub(crate) fn record_activity(&mut self, id: &str) {
+        match self.connections.get_mut(id) {
+            Some(Session::External(conn)) => conn.update_ping(),
+            Some(Session::Socket { last_activity, .. }) => *last_activity = Instant::now(),
+            None => {}
+        }
+    }
+
     // Register a new client connection
     pub fn register(&mut self, id: String, sender: mpsc::UnboundedSender<WsMessage>, client_ip: std::net::IpAddr) -> Result<()> {
         let connection = Connection::with_id(id.clone(), sender, client_ip);
-        self.connections.insert(id.clone(), connection);
+        self.insert(connection.id.clone(), Session::External(connection));
         debug!("Client registered: {} from IP {}", id, client_ip);
         Ok(())
     }
@@ -75,7 +138,7 @@ impl SessionManager {
         client_ip: std::net::IpAddr,
     ) -> Result<()> {
         let connection = Connection::authenticated(user.clone(), sender, client_ip);
-        self.connections.insert(user.id.clone(), connection);
+        self.insert(connection.id.clone(), Session::External(connection));
         debug!(
             "Authenticated client registered: {} ({}) from IP {}",
             user.id, user.username, client_ip
@@ -85,12 +148,18 @@ impl SessionManager {
 
     // Get connection by ID
     pub fn get_connection(&self, id: &str) -> Option<&Connection> {
-        self.connections.get(id)
+        match self.session(id)? {
+            Session::External(conn) => Some(conn),
+            Session::Socket { .. } => None,
+        }
     }
 
     // Get mutable connection by ID
     pub fn get_connection_mut(&mut self, id: &str) -> Option<&mut Connection> {
-        self.connections.get_mut(id)
+        match self.connections.get_mut(id)? {
+            Session::External(conn) => Some(conn),
+            Session::Socket { .. } => None,
+        }
     }
 
     // Remove a client connection
@@ -107,7 +176,7 @@ impl SessionManager {
         // Return a placeholder since we don't store user data in sessions
         // Integrate with proper user storage/authentication system in production
         if self.connections.contains_key(user_id) {
-            Some(format!("User_{}", &user_id[..8])) // Show first 8 chars of ID
+            Some(format!("User_{:.8}", user_id))
         } else {
             None
         }
@@ -129,7 +198,7 @@ impl SessionManager {
         for (id, connection) in &self.connections {
             // Don't send the message back to its sender
             if id != sender_id {
-                if connection.sender.send(ws_message.clone()).is_ok() {
+                if connection.send(ws_message.clone(), Delivery::Required) {
                     success_count += 1;
                 }
             }
@@ -147,11 +216,8 @@ impl SessionManager {
     pub fn check_stale_connections(&self, timeout: std::time::Duration) -> Vec<String> {
         self.connections
             .iter()
-            .filter(|(_, conn)| conn.is_stale(timeout))
+            .filter(|(_, conn)| conn.expired(timeout))
             .map(|(id, _)| id.clone())
             .collect()
     }
 }
-
-// NOTE: SessionManager is now integrated into ServerManager with async RwLock
-// The standalone Sessions type is deprecated in favor of unified architecture

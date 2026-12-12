@@ -109,7 +109,7 @@ impl TlsConfigBuilder {
         // Verify certificate is not expired
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
+            .map_err(|e| RustySocksError::SystemError(e.to_string()))?
             .as_secs() as i64;
             
         let not_before = cert.validity().not_before.timestamp();

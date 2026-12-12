@@ -32,6 +32,23 @@ Rusty Socks is released under the **MIT License** to maximize adoption and commu
 - Performance benchmarks
 - Automated security pipeline
 
+## 📋 Backlog - v0.3.0
+
+**Public API**
+- [ ] Migrate public timestamps away from Chrono. Test that messages and stored records from 0.2.x still deserialize with the same timestamps.
+- [ ] Replace `UnboundedSender` in `Connection` and the session registration methods with bounded queues. Apply the same overflow policy as the WebSocket server.
+- [ ] Document both API changes with migration examples for 0.2.x users.
+
+**Dependencies**
+- [ ] Review the remaining RustSec advisories for the native HTTP and TLS stack (`h2`, `rustls`, `rustls-webpki`).
+- [ ] Review the Worker JWT backend separately (`crypto-bigint`, `curve25519-dalek`, `rsa`). Verify token validation on WebAssembly after upgrading.
+- [ ] Run `cargo audit` again and document any unresolved advisories.
+
+**Testing & CI**
+- [ ] Stop the Worker's metrics alarm when the last client disconnects. Test that it restarts on reconnect.
+- [ ] Fix the remaining Clippy warnings and run `cargo clippy --all-targets --all-features -- -D warnings`.
+- [ ] Apply rustfmt in a separate commit and verify `cargo fmt --all -- --check`.
+
 ## 🌟 Phase 3 - Scalability (Q2 2025)
 ### Goal: Support thousands of concurrent connections
 

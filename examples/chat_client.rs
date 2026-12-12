@@ -17,9 +17,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("Connecting to ws://127.0.0.1:8080/ws");
     
     // Connect to the WebSocket server
-    let (ws_stream, _) = connect_async("ws://127.0.0.1:8080/ws")
-        .await
-        .expect("Failed to connect to WebSocket server");
+    let (ws_stream, _) = connect_async("ws://127.0.0.1:8080/ws").await?;
     
     println!("✅ Connected to server!");
     
@@ -27,9 +25,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     
     // Get username from user
     print!("Enter your username: ");
-    io::stdout().flush().unwrap();
+    io::stdout().flush()?;
     let mut username = String::new();
-    io::stdin().read_line(&mut username).unwrap();
+    io::stdin().read_line(&mut username)?;
     let username = username.trim().to_string();
     
     // Join the general room

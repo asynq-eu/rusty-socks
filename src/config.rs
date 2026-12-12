@@ -6,7 +6,51 @@ use crate::constants::{
 };
 use crate::error::{Result, RustySocksError};
 use std::env;
+use std::num::NonZeroUsize;
 use std::time::Duration;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OverflowPolicy {
+    Close,
+    DropOldest,
+}
+
+/// Per-client WebSocket queue. Only room chat messages may be dropped.
+#[derive(Debug, Clone, Copy)]
+pub struct OutboundConfig {
+    pub capacity: NonZeroUsize,
+    pub overflow: OverflowPolicy,
+}
+
+impl Default for OutboundConfig {
+    fn default() -> Self {
+        Self {
+            capacity: NonZeroUsize::new(64).unwrap_or(NonZeroUsize::MIN),
+            overflow: OverflowPolicy::Close,
+        }
+    }
+}
+
+impl OutboundConfig {
+    pub fn from_env() -> Result<Self> {
+        let mut config = Self::default();
+        if let Ok(value) = env::var("RUSTY_SOCKS_OUTBOUND_CAPACITY") {
+            config.capacity = value.parse().map_err(|_| RustySocksError::ConfigError(
+                "RUSTY_SOCKS_OUTBOUND_CAPACITY must be a positive integer".into()
+            ))?;
+        }
+        if let Ok(value) = env::var("RUSTY_SOCKS_OUTBOUND_OVERFLOW") {
+            config.overflow = match value.as_str() {
+                "close" => OverflowPolicy::Close,
+                "drop_oldest" => OverflowPolicy::DropOldest,
+                _ => return Err(RustySocksError::ConfigError(
+                    "RUSTY_SOCKS_OUTBOUND_OVERFLOW must be close or drop_oldest".into()
+                )),
+            };
+        }
+        Ok(config)
+    }
+}
 
 /// Server configuration parameters
 #[derive(Debug, Clone)]
