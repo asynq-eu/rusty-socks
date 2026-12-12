@@ -1,8 +1,8 @@
 //! Integrated server service that coordinates sessions and rooms
 
-use std::sync::Arc;
+use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::Duration;
-use tokio::sync::{mpsc, RwLock};
+use tokio::sync::mpsc;
 use tokio::time::interval;
 use warp::ws::Message as WsMessage;
 
@@ -18,8 +18,8 @@ use crate::storage::message_store::SharedMessageStore;
 
 /// Integrated server service that manages sessions and rooms together
 pub struct ServerManager {
-    sessions: Arc<RwLock<SessionManager>>,
-    rooms: Arc<RwLock<RoomManager>>,
+    sessions: RwLock<SessionManager>,
+    rooms: RoomManager,
     rate_limiter: Arc<RateLimiterManager>,
     multi_tier_rate_limiter: Arc<MultiTierRateLimiter>,
     broadcast_optimizer: Arc<BroadcastOptimizer>,
@@ -39,8 +39,8 @@ impl ServerManager {
         let broadcast_optimizer = Arc::new(BroadcastOptimizer::new(4));
         
         Self {
-            sessions: Arc::new(RwLock::new(SessionManager::new())),
-            rooms: Arc::new(RwLock::new(RoomManager::new())),
+            sessions: RwLock::new(SessionManager::new()),
+            rooms: RoomManager::new(),
             rate_limiter,
             multi_tier_rate_limiter,
             broadcast_optimizer,
@@ -60,10 +60,8 @@ impl ServerManager {
         let broadcast_optimizer = Arc::new(BroadcastOptimizer::new(4));
         
         Self {
-            sessions: Arc::new(RwLock::new(SessionManager::with_message_store(
-                message_store,
-            ))),
-            rooms: Arc::new(RwLock::new(RoomManager::new())),
+            sessions: RwLock::new(SessionManager::with_message_store(message_store)),
+            rooms: RoomManager::new(),
             rate_limiter,
             multi_tier_rate_limiter,
             broadcast_optimizer,
@@ -85,152 +83,75 @@ impl ServerManager {
         let broadcast_optimizer = Arc::new(BroadcastOptimizer::new(4));
         
         Self {
-            sessions: Arc::new(RwLock::new(SessionManager::new())),
-            rooms: Arc::new(RwLock::new(RoomManager::new())),
+            sessions: RwLock::new(SessionManager::new()),
+            rooms: RoomManager::new(),
             rate_limiter,
             multi_tier_rate_limiter,
             broadcast_optimizer,
         }
     }
 
-    /// Register an authenticated user (atomic operation to prevent race conditions)
+    fn sessions(&self) -> RwLockReadGuard<'_, SessionManager> {
+        self.sessions.read().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn sessions_mut(&self) -> RwLockWriteGuard<'_, SessionManager> {
+        self.sessions.write().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    async fn register(&self, connection: Connection) -> Result<()> {
+        let mut rooms = self.rooms.state.write().await;
+        let mut sessions = self.sessions_mut();
+        rooms.join(connection.id.clone(), self.rooms.default_room_id().to_string())?;
+        sessions.insert(connection);
+        Ok(())
+    }
+
     pub async fn register_authenticated_user(
         &self,
         user: User,
         sender: mpsc::UnboundedSender<WsMessage>,
         client_ip: std::net::IpAddr,
     ) -> Result<()> {
-        let user_id = user.id.clone();
-
-        // SECURITY: Atomic registration - hold both locks to prevent race conditions
-        let mut sessions = self.sessions.write().await;
-        let rooms = self.rooms.write().await;
-        
-        // First register in session manager
-        match sessions.register_authenticated(user, sender, client_ip) {
-            Ok(()) => {
-                // Success: now auto-join default room
-                let default_room_id = rooms.default_room_id().to_string();
-                match rooms.join_room(user_id.clone(), default_room_id).await {
-                    Ok(()) => {
-                        log::debug!("Successfully registered authenticated user: {}", user_id);
-                        Ok(())
-                    }
-                    Err(room_err) => {
-                        // ROLLBACK: Remove from sessions if room join failed
-                        log::error!("Room join failed for user {}, rolling back session registration", user_id);
-                        let _ = sessions.unregister(&user_id);
-                        Err(room_err)
-                    }
-                }
-            }
-            Err(session_err) => {
-                log::error!("Session registration failed for user: {}", user_id);
-                Err(session_err)
-            }
-        }
+        self.register(Connection::authenticated(user, sender, client_ip)).await
     }
 
-    /// Register an anonymous user (atomic operation to prevent race conditions)
     pub async fn register_anonymous_user(
         &self,
         client_id: String,
         sender: mpsc::UnboundedSender<WsMessage>,
         client_ip: std::net::IpAddr,
     ) -> Result<()> {
-        // SECURITY: Atomic registration - hold both locks to prevent race conditions
-        let mut sessions = self.sessions.write().await;
-        let rooms = self.rooms.write().await;
-        
-        // First register in session manager
-        match sessions.register(client_id.clone(), sender, client_ip) {
-            Ok(()) => {
-                // Success: now auto-join default room
-                let default_room_id = rooms.default_room_id().to_string();
-                match rooms.join_room(client_id.clone(), default_room_id).await {
-                    Ok(()) => {
-                        log::debug!("Successfully registered anonymous user: {}", client_id);
-                        Ok(())
-                    }
-                    Err(room_err) => {
-                        // ROLLBACK: Remove from sessions if room join failed
-                        log::error!("Room join failed for anonymous user {}, rolling back session registration", client_id);
-                        let _ = sessions.unregister(&client_id);
-                        Err(room_err)
-                    }
-                }
-            }
-            Err(session_err) => {
-                log::error!("Session registration failed for anonymous user: {}", client_id);
-                Err(session_err)
-            }
+        self.register(Connection::with_id(client_id, sender, client_ip)).await
+    }
+
+    pub(crate) fn record_activity(&self, id: &str) {
+        if let Some(connection) = self.sessions_mut().get_connection_mut(id) {
+            connection.update_ping();
         }
     }
 
-    /// Unregister a user (atomic operation to prevent race conditions)
     pub async fn unregister_user(&self, user_id: &str) -> Result<()> {
-        // SECURITY: Atomic unregistration - hold both locks to prevent race conditions
-        let mut sessions = self.sessions.write().await;
-        let rooms = self.rooms.write().await;
-        
-        // First remove from all rooms, then from sessions
-        // This order ensures we don't have orphaned room memberships
-        match rooms.remove_client(user_id).await {
-            Ok(()) => {
-                // Success: now remove from sessions
-                match sessions.unregister(user_id) {
-                    Ok(was_present) => {
-                        if was_present {
-                            log::debug!("Successfully unregistered user: {}", user_id);
-                        }
-                        Ok(())
-                    }
-                    Err(session_err) => {
-                        log::error!("Session unregistration failed for user: {} (rooms already cleaned)", user_id);
-                        Err(session_err)
-                    }
-                }
-            }
-            Err(room_err) => {
-                // If room removal failed, still try to remove from sessions for consistency
-                log::warn!("Room removal failed for user {}, attempting session cleanup anyway", user_id);
-                let _ = sessions.unregister(user_id);
-                Err(room_err)
-            }
-        }
+        let mut rooms = self.rooms.state.write().await;
+        let mut sessions = self.sessions_mut();
+        sessions.unregister(user_id)?;
+        rooms.remove_client(user_id);
+        Ok(())
     }
 
-    /// Join a user to a room
     pub async fn join_room(&self, user_id: String, room_id: String) -> Result<()> {
-        // SECURITY: Fix TOCTOU race condition by holding both locks atomically
-        let sessions = self.sessions.read().await;
-        let rooms = self.rooms.write().await;
-        
-        // Check if user is connected while holding both locks
-        if sessions.get_connection(&user_id).is_none() {
+        let mut rooms = self.rooms.state.write().await;
+        if self.sessions().get_connection(&user_id).is_none() {
             return Err(RustySocksError::SessionNotFound(user_id));
         }
-
-        // Join the room (both locks still held)
-        rooms.join_room_atomic(user_id, room_id).await
+        rooms.join(user_id, room_id)
     }
 
-    /// Leave a room
     pub async fn leave_room(&self, user_id: &str, room_id: &str) -> Result<()> {
-        // SECURITY: Fix TOCTOU race condition by checking and operating atomically
-        let rooms = self.rooms.read().await;
-        
-        // Don't allow leaving default room
-        if room_id == rooms.default_room_id() {
+        if room_id == self.rooms.default_room_id() {
             return Err(RustySocksError::CannotDeleteDefaultRoom);
         }
-        
-        // Release read lock before atomic operation
-        drop(rooms);
-        
-        // Use atomic operation
-        let rooms = self.rooms.read().await;
-        rooms.leave_room_atomic(user_id, room_id).await
+        self.rooms.leave_room_atomic(user_id, room_id).await
     }
 
     /// Broadcast message to all users in a room (optimized)
@@ -240,17 +161,13 @@ impl ServerManager {
         message: &str,
         exclude_user: Option<&str>,
     ) -> Result<usize> {
-        // Get room members
-        let members = {
-            let rooms = self.rooms.read().await;
-            rooms.get_room_members(room_id).await?
-        };
+        let members = self.rooms.get_room_members(room_id).await?;
 
         // Prepare recipients for optimized broadcasting
         let mut recipients = Vec::new();
         
         {
-            let sessions = self.sessions.read().await;
+            let sessions = self.sessions();
             
             for member_id in members {
                 // Skip excluded user
@@ -288,44 +205,39 @@ impl ServerManager {
     /// Check if user can send messages in a room (TOCTOU-safe)
     pub async fn can_user_send_message(&self, user_id: &str, room_id: &str) -> Result<bool> {
         // SECURITY: Use atomic permission check to prevent TOCTOU race conditions
-        let rooms = self.rooms.read().await;
-        rooms.check_user_send_permission_atomic(user_id, room_id).await
+        self.rooms.check_user_send_permission_atomic(user_id, room_id).await
     }
     
     /// Get user information from session
     pub async fn get_user_info(&self, user_id: &str) -> Option<String> {
-        let sessions = self.sessions.read().await;
+        let sessions = self.sessions();
         sessions.get_user_info(user_id)
     }
 
     /// Check if user has permission to perform moderation action (TOCTOU-safe)
     pub async fn can_user_moderate(&self, user_id: &str, room_id: &str, required_permission: crate::auth::user::Permission) -> Result<bool> {
         // SECURITY: Use atomic permission check to prevent TOCTOU race conditions
-        let rooms = self.rooms.read().await;
-        rooms.check_user_moderation_permission_atomic(user_id, room_id, required_permission).await
+        self.rooms.check_user_moderation_permission_atomic(user_id, room_id, required_permission).await
     }
     
     /// Ban user from room
     pub async fn ban_user(&self, _moderator_id: &str, room_id: &str, user_id: &str, duration_hours: Option<u64>) -> Result<()> {
-        let rooms = self.rooms.write().await;
-        rooms.ban_user(room_id, user_id, duration_hours).await
+        self.rooms.ban_user(room_id, user_id, duration_hours).await
     }
     
     /// Kick user from room (temporary removal without ban)
     pub async fn kick_user(&self, _moderator_id: &str, room_id: &str, user_id: &str) -> Result<()> {
-        let rooms = self.rooms.write().await;
-        rooms.kick_user(room_id, user_id).await
+        self.rooms.kick_user(room_id, user_id).await
     }
     
     /// Set user role in room
     pub async fn set_user_role(&self, _moderator_id: &str, room_id: &str, user_id: &str, role: crate::auth::user::UserRole) -> Result<()> {
-        let rooms = self.rooms.write().await;
-        rooms.set_user_role(room_id, user_id, role).await
+        self.rooms.set_user_role(room_id, user_id, role).await
     }
 
     /// Send message to specific user
     pub async fn send_to_user(&self, user_id: &str, message: &str) -> Result<bool> {
-        let sessions = self.sessions.read().await;
+        let sessions = self.sessions();
         match sessions.get_connection(user_id) {
             Some(connection) => Ok(connection.send_text(message)),
             None => Err(RustySocksError::SessionNotFound(user_id.to_string())),
@@ -334,113 +246,58 @@ impl ServerManager {
 
     /// Get user's rooms
     pub async fn get_user_rooms(&self, user_id: &str) -> Result<Vec<String>> {
-        let rooms = self.rooms.read().await;
-        Ok(rooms.get_client_rooms(user_id).await)
+        Ok(self.rooms.get_client_rooms(user_id).await)
     }
 
     /// Get room members
     pub async fn get_room_members(&self, room_id: &str) -> Result<Vec<String>> {
-        let rooms = self.rooms.read().await;
-        rooms.get_room_members(room_id).await
+        self.rooms.get_room_members(room_id).await
     }
 
     /// Create a new room
     pub async fn create_room(&self, name: String, max_members: Option<usize>) -> Result<String> {
-        let rooms = self.rooms.write().await;
-        rooms.create_room(name, max_members).await
+        self.rooms.create_room(name, max_members).await
     }
 
     /// List all rooms
     pub async fn list_rooms(&self) -> Vec<(String, String, usize)> {
-        let rooms = self.rooms.read().await;
-        rooms.list_rooms().await
+        self.rooms.list_rooms().await
     }
 
     /// Get connection count
     pub async fn connection_count(&self) -> usize {
-        let sessions = self.sessions.read().await;
+        let sessions = self.sessions();
         sessions.client_count()
     }
     
     /// Start automatic cleanup of stale connections
     pub fn start_cleanup_task(self: Arc<Self>, cleanup_interval: Duration, connection_timeout: Duration) {
-        let server = Arc::clone(&self);
+        let server = Arc::downgrade(&self);
         tokio::spawn(async move {
             let mut interval = interval(cleanup_interval);
             loop {
                 interval.tick().await;
+                let Some(server) = server.upgrade() else { break };
                 if let Err(e) = server.cleanup_stale_connections(connection_timeout).await {
-                    log::error!("Failed to cleanup stale connections: {}", e);
+                    log::error!("Failed to clean up stale connections: {}", e);
                 }
             }
         });
     }
-    
-    /// Clean up stale connections with resource limits and protection
+
     async fn cleanup_stale_connections(&self, timeout: Duration) -> Result<()> {
-        // Limit cleanup operations to prevent resource exhaustion
         const MAX_CLEANUP_OPERATIONS_PER_CYCLE: usize = 50;
-        const MAX_CLEANUP_TIME: Duration = Duration::from_secs(30);
-        
-        let cleanup_start = std::time::Instant::now();
-        
-        // Get list of stale connections with limited scope
-        let stale_connection_ids = {
-            let sessions = self.sessions.read().await;
-            let all_stale = sessions.check_stale_connections(timeout);
-            
-            // Limit the number of connections to process in one cycle
-            if all_stale.len() > MAX_CLEANUP_OPERATIONS_PER_CYCLE {
-                log::warn!("Large number of stale connections detected ({}), processing {} this cycle", 
-                          all_stale.len(), MAX_CLEANUP_OPERATIONS_PER_CYCLE);
-                all_stale.into_iter().take(MAX_CLEANUP_OPERATIONS_PER_CYCLE).collect()
-            } else {
-                all_stale
-            }
-        };
-        
-        if !stale_connection_ids.is_empty() {
-            log::info!("Cleaning up {} stale connections", stale_connection_ids.len());
-            
-            let mut cleaned_count = 0;
-            let mut failed_count = 0;
-            
-            // Remove each stale connection with time limits
-            for connection_id in stale_connection_ids {
-                // Check if we've exceeded time limit
-                if cleanup_start.elapsed() > MAX_CLEANUP_TIME {
-                    log::warn!("Cleanup operation timeout reached, stopping early");
-                    break;
-                }
-                
-                match self.unregister_user(&connection_id).await {
-                    Ok(()) => {
-                        cleaned_count += 1;
-                        log::debug!("Successfully cleaned up stale connection: {}", connection_id);
-                    }
-                    Err(e) => {
-                        failed_count += 1;
-                        log::debug!("Failed to cleanup stale connection {}: {}", connection_id, e);
-                        
-                        // If too many failures, stop to prevent cascading issues
-                        if failed_count > 10 {
-                            log::warn!("Too many cleanup failures ({}), stopping cleanup cycle", failed_count);
-                            break;
-                        }
-                    }
-                }
-            }
-            
-            if failed_count > 0 {
-                log::warn!("Cleanup cycle completed: {} cleaned, {} failed", cleaned_count, failed_count);
-            } else {
-                log::info!("Cleanup cycle completed successfully: {} connections cleaned", cleaned_count);
-            }
+
+        let mut rooms = self.rooms.state.write().await;
+        let mut sessions = self.sessions_mut();
+        let stale = sessions.check_stale_connections(timeout);
+        for id in stale.into_iter().take(MAX_CLEANUP_OPERATIONS_PER_CYCLE) {
+            sessions.unregister(&id)?;
+            rooms.remove_client(&id);
         }
-        
         Ok(())
     }
-    
+
     /// Check if a user can send a message (rate limiting)
     pub async fn can_user_send_message_rate_limit(&self, user_id: &str) -> bool {
         self.rate_limiter.message_limiter.allow_message(user_id).await
@@ -486,7 +343,7 @@ impl ServerManager {
 
     /// Determine user tier based on authentication and role
     pub async fn determine_user_tier(&self, user_id: &str) -> UserTier {
-        let sessions = self.sessions.read().await;
+        let sessions = self.sessions();
         if let Some(connection) = sessions.get_connection(user_id) {
             if let Some(user) = &connection.user {
                 match user.global_role {
@@ -506,14 +363,19 @@ impl ServerManager {
 
     /// Get user's IP address from connection
     pub async fn get_user_ip(&self, user_id: &str) -> Option<std::net::IpAddr> {
-        let sessions = self.sessions.read().await;
+        let sessions = self.sessions();
         sessions.get_connection(user_id).map(|conn| conn.client_ip)
     }
 
     /// Store a message
     pub async fn store_message(&self, message: crate::core::message::Message) -> Result<bool> {
-        let sessions = self.sessions.read().await;
-        sessions.store_message(message).await
+        let store = self.sessions().get_message_store().cloned();
+        if let Some(store) = store {
+            crate::storage::message_store::add_message_async(&store, message).await;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
     }
 
     /// Get recent messages
@@ -521,10 +383,43 @@ impl ServerManager {
         &self,
         limit: usize,
     ) -> Result<Vec<crate::core::message::Message>> {
-        let sessions = self.sessions.read().await;
-        sessions.get_recent_messages(limit).await
+        let store = self.sessions().get_message_store().cloned();
+        if let Some(store) = store {
+            Ok(crate::storage::message_store::recent_messages_async(&store, limit).await)
+        } else {
+            Ok(Vec::new())
+        }
     }
 }
 
 // Shared reference to server manager
 pub type SharedServerManager = Arc<ServerManager>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::MessageHandler;
+
+    #[tokio::test]
+    async fn cleanup_uses_the_last_message_and_rechecks_the_current_session() {
+        let server = Arc::new(ServerManager::new());
+        let id = "active-user";
+        let ip = "127.0.0.1".parse().unwrap();
+        let (tx, rx) = mpsc::unbounded_channel();
+        server.register_anonymous_user(id.into(), tx, ip).await.unwrap();
+        server.sessions_mut().get_connection_mut(id).unwrap().last_ping -= Duration::from_secs(120);
+
+        MessageHandler::new(server.clone())
+            .handle_client_message(id, r#"{"type":"list_rooms"}"#)
+            .await
+            .unwrap();
+        drop(rx);
+        server.cleanup_stale_connections(Duration::from_secs(60)).await.unwrap();
+        assert_eq!(server.connection_count().await, 1);
+
+        let (tx, _rx) = mpsc::unbounded_channel();
+        server.register_anonymous_user(id.into(), tx, ip).await.unwrap();
+        server.cleanup_stale_connections(Duration::ZERO).await.unwrap();
+        assert_eq!(server.get_user_rooms(id).await.unwrap().len(), 1);
+    }
+}

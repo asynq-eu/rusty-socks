@@ -59,10 +59,14 @@ impl SessionManager {
         }
     }
 
+    pub(crate) fn insert(&mut self, connection: Connection) {
+        self.connections.insert(connection.id.clone(), connection);
+    }
+
     // Register a new client connection
     pub fn register(&mut self, id: String, sender: mpsc::UnboundedSender<WsMessage>, client_ip: std::net::IpAddr) -> Result<()> {
         let connection = Connection::with_id(id.clone(), sender, client_ip);
-        self.connections.insert(id.clone(), connection);
+        self.insert(connection);
         debug!("Client registered: {} from IP {}", id, client_ip);
         Ok(())
     }
@@ -75,7 +79,7 @@ impl SessionManager {
         client_ip: std::net::IpAddr,
     ) -> Result<()> {
         let connection = Connection::authenticated(user.clone(), sender, client_ip);
-        self.connections.insert(user.id.clone(), connection);
+        self.insert(connection);
         debug!(
             "Authenticated client registered: {} ({}) from IP {}",
             user.id, user.username, client_ip
@@ -147,11 +151,8 @@ impl SessionManager {
     pub fn check_stale_connections(&self, timeout: std::time::Duration) -> Vec<String> {
         self.connections
             .iter()
-            .filter(|(_, conn)| conn.is_stale(timeout))
+            .filter(|(_, conn)| conn.sender.is_closed() && conn.is_stale(timeout))
             .map(|(id, _)| id.clone())
             .collect()
     }
 }
-
-// NOTE: SessionManager is now integrated into ServerManager with async RwLock
-// The standalone Sessions type is deprecated in favor of unified architecture

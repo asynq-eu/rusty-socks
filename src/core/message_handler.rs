@@ -176,6 +176,8 @@ impl MessageHandler {
 
     /// Process a client message
     pub async fn handle_client_message(&self, sender_id: &str, message_text: &str) -> Result<()> {
+        self.server.record_activity(sender_id);
+
         // SECURITY: Reduced message size limit to prevent DoS attacks
         const MAX_JSON_MESSAGE_SIZE: usize = 2048; // 2KB max (was 8KB, reduced for security)
         

@@ -182,7 +182,9 @@ pub async fn handle_ws_client(
     while let Some(result) = ws_rx.next().await {
         match result {
             Ok(msg) => {
-                // Only process text messages
+                if msg.is_close() {
+                    break;
+                }
                 if msg.is_text() {
                     if let Ok(text) = msg.to_str() {
                         if let Err(e) = message_handler
@@ -192,6 +194,8 @@ pub async fn handle_ws_client(
                             debug!("Message handling error from {}: {}", client_id, e);
                         }
                     }
+                } else if msg.is_binary() || msg.is_ping() || msg.is_pong() {
+                    server_manager.record_activity(&client_id);
                 }
             }
             Err(e) => {
