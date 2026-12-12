@@ -58,6 +58,9 @@ jobs:
   release:
     name: Create Release
     needs: build
+    if: vars.RUSTY_SOCKS_AUTO_RELEASE == 'true'
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v4
