@@ -1,6 +1,5 @@
 #!/bin/bash
 # Secure dependency update script for rusty-socks
-# This script helps maintain pinned dependencies while ensuring security
 
 set -euo pipefail
 
@@ -45,9 +44,9 @@ echo "---------------------------------"
 echo "For security updates:"
 echo "1. Review each outdated dependency for security advisories"
 echo "2. Test updates in a separate branch"
-echo "3. Update Cargo.toml with exact versions (=x.y.z)"
+echo "3. Raise minimum versions in Cargo.toml when required for security or API compatibility"
 echo "4. Run full test suite"
-echo "5. Update this script with new versions"
+echo "5. Review the Cargo.lock diff"
 
 echo ""
 echo "📋 Step 4: Manual update process"
@@ -55,7 +54,7 @@ echo "-------------------------------"
 echo "To update a specific dependency (example with tokio):"
 echo '1. cargo update -p tokio'
 echo '2. cargo tree --depth 1 | grep tokio'
-echo '3. Update Cargo.toml: tokio = "=NEW_VERSION"'
+echo '3. git diff -- Cargo.lock'
 echo '4. cargo test'
 echo '5. cargo audit'
 
@@ -68,11 +67,10 @@ if [[ $REPLY =~ ^[Yy]$ ]]; then
     echo "Generating dependency tree before update..."
     cargo tree --depth 1 > dependencies-before.txt
     
-    echo "Creating backup of Cargo.toml..."
-    cp Cargo.toml Cargo.toml.backup
+    echo "Creating backup of Cargo.lock..."
+    cp Cargo.lock Cargo.lock.backup
     
     echo "⚠️  This will update Cargo.lock. Review changes carefully!"
-    echo "You will need to manually update Cargo.toml with exact versions."
     read -p "Continue with cargo update? (y/N): " -n 1 -r
     echo
     if [[ $REPLY =~ ^[Yy]$ ]]; then
@@ -86,16 +84,14 @@ if [[ $REPLY =~ ^[Yy]$ ]]; then
         diff dependencies-before.txt dependencies-after.txt || true
         
         echo ""
-        echo "⚠️  IMPORTANT: Update Cargo.toml with new exact versions!"
-        echo "Use the output above to update version numbers in Cargo.toml"
-        echo "Then run: cargo audit && cargo test"
+        echo "Run: cargo audit && cargo test"
     fi
 fi
 
 echo ""
 echo "✅ Dependency security check complete!"
 echo "Remember to:"
-echo "- Update Cargo.toml with exact versions (=x.y.z)"
+echo "- Raise minimum versions in Cargo.toml when required for security or API compatibility"
 echo "- Run cargo test to ensure everything works"
 echo "- Run cargo audit to check for vulnerabilities"
 echo "- Commit changes with security update notes"

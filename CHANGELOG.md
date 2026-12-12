@@ -11,6 +11,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Production-ready security implementation
 - Comprehensive audit fixes and improvements
 
+## [0.2.1] - 2026-12-12
+
+### Changed
+- Use SemVer ranges for all dependencies and retain minimum versions for security fixes.
+- Support Chrono 0.4.41 and later 0.4.x releases. The `worker` crate requires at least 0.4.41, which rules out 0.4.39.
+
+### Fixed
+- Collect the `rusty_socks` binary (`rusty_socks.exe` on Windows) under a distinct release filename for each platform.
+
 ## [0.1.1] - 2025-06-09
 
 ### Added
@@ -50,5 +59,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Timing attacks in token validation
 - Unicode normalization attacks
 
-[Unreleased]: https://github.com/egdavid/rusty-socks/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/egdavid/rusty-socks/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/egdavid/rusty-socks/compare/v0.2.0...v0.2.1
 [0.1.1]: https://github.com/egdavid/rusty-socks/releases/tag/v0.1.1

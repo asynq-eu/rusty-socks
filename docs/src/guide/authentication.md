@@ -1,13 +1,13 @@
 # Authentication
 
-We use **JWT (JSON Web Tokens)** to authenticate WebSocket connections and **roles** (Owner, Admin, Moderator, Member, Guest) to control what users can do. This guide walks through our jsonwebtoken v10.3.0 setup, how we validate tokens and claims, and how RBAC works. Everything here is aligned with the 2026 audit's recommendations for auth and secret handling.
+We use **JWT (JSON Web Tokens)** to authenticate WebSocket connections and **roles** (Owner, Admin, Moderator, Member, Guest) to control what users can do. This guide walks through our jsonwebtoken v10 setup, how we validate tokens and claims, and how RBAC works. Everything here is aligned with the 2026 audit's recommendations for auth and secret handling.
 
-## JWT: How We Use jsonwebtoken v10.3.0
+## JWT: How We Use jsonwebtoken v10
 
-We pin to **jsonwebtoken 10.3.0** and use the **aws_lc_rs** crypto backend so we have a clear, reproducible crypto stack. You'll find it in `Cargo.toml` as:
+The native server uses the `aws_lc_rs` backend. The WebAssembly Worker uses `rust_crypto`. For the native server, `Cargo.toml` declares the dependency like this.
 
 ```toml
-jsonwebtoken = { version = "=10.3.0", features = ["aws_lc_rs"] }
+jsonwebtoken = { version = "10", features = ["aws_lc_rs"] }
 ```
 
 **TokenManager** (`auth::token`) is the single place we create and validate tokens. We build encoding/decoding keys from the shared secret, use the library's default validation (so `exp` and `nbf` are checked), and optionally plug in a revocation store. When we validate a token we decode it, then check revocation (by `jti` or a derived id) if the store is configured—only then do we return the claims. So when you're debugging auth, think: decode → revoke check → claim checks. We use `get_claims` for the WebSocket auth path.
@@ -60,7 +60,7 @@ The **Permission** enum covers: `ManageRoom`, `ManageRoles`, `KickUsers`, `BanUs
 
 ## Wrapping Up
 
-- **JWT**: jsonwebtoken 10.3.0, TokenManager, optional revocation, claims validated and length-limited.
+- **JWT**: jsonwebtoken 10, TokenManager, optional revocation, claims validated and length-limited.
 - **Extraction**: Headers only; no URL.
 - **RBAC**: Five roles (Owner, Admin, Moderator, Member, Guest) with clear permissions; room-level and optional global role; checks before sensitive operations.
 
