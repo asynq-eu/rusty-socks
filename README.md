@@ -29,7 +29,7 @@ A high-performance, production-ready WebSocket server written in Rust, designed 
 - **Configurable Thread Pool** - Optimize performance for your hardware
 - **Memory Protection** - Built-in safeguards against memory exhaustion
 - **Async Broadcasting** - Efficient message distribution to large user groups
-- **Resource Cleanup** - Automatic cleanup of idle connections and expired data
+- **Resource Cleanup** - Automatic cleanup of disconnected sessions and expired data
 
 ## Architecture
 
@@ -66,11 +66,21 @@ Rusty Socks can be configured using environment variables:
 | RUSTY_SOCKS_PORT | Server port | 3030 |
 | RUSTY_SOCKS_MAX_CONN | Maximum connections | 100 |
 | RUSTY_SOCKS_BUFFER | Message buffer size | 1024 |
-| RUSTY_SOCKS_TIMEOUT | Connection timeout in seconds | 60 |
+| RUSTY_SOCKS_TIMEOUT | Inactivity in seconds before a disconnected session can be reclaimed | 60 |
+| RUSTY_SOCKS_OUTBOUND_CAPACITY | Maximum pending messages per WebSocket, at least 1 | 64 |
+| RUSTY_SOCKS_OUTBOUND_OVERFLOW | Queue policy, `close` or `drop_oldest` | `close` |
 | RUSTY_SOCKS_PING | Ping interval in seconds | 30 |
 | RUSTY_SOCKS_THREAD_POOL_SIZE | Number of worker threads in the pool | 4 |
 | RUSTY_SOCKS_MAX_QUEUED_TASKS | Maximum number of tasks that can be queued | 1000 |
 | RUSTY_SOCKS_JWT_SECRET | Secret key for JWT token signing | "your-secret-key" |
+
+### Slow WebSocket clients
+
+The native server gives each WebSocket its own queue. The default allows a burst of 64 pending messages plus one write in progress. This is a message count, so memory usage also depends on message size. A full queue closes only the slow connection. The server allows one second to send close code `1013` before dropping the socket.
+
+With `drop_oldest`, the server evicts the oldest queued room chat message first. It never evicts private messages, replies or control events. If every queued message is required, the server skips new room chat messages and closes the connection if a required message cannot fit.
+
+Library users can pass an `OutboundConfig` to `ServerManager::with_outbound_config`. Existing registration methods that accept a caller-owned channel keep its original behavior. Open connections survive cleanup even when idle. Incoming messages and pongs refresh the last activity time.
 
 ## Usage
 

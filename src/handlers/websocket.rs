@@ -4,7 +4,8 @@ use log::{debug, error, info};
 use serde_json;
 use std::net::IpAddr;
 use std::sync::Arc;
-use tokio::sync::mpsc;
+use std::time::Duration;
+use tokio::time::timeout;
 use uuid::Uuid;
 use warp::ws::{Message, WebSocket};
 
@@ -45,46 +46,39 @@ pub async fn handle_ws_client(
     };
 
     let (mut ws_tx, mut ws_rx) = ws.split();
-    let (tx, rx) = mpsc::unbounded_channel();
-
-    // Spawn a task to forward messages from our channel to the WebSocket
-    tokio::task::spawn(async move {
-        let mut rx = rx;
-        while let Some(message) = rx.recv().await {
-            if let Err(e) = ws_tx.send(message).await {
-                error!("Failed to send WebSocket message: {}", e);
-                break;
-            }
-        }
-    });
 
     // Authenticate the connection
-    let user = match authenticate_connection(token, &token_manager, config.allow_anonymous_access).await {
-        Ok(user_opt) => {
-            if let Some(u) = user_opt {
-                info!("Authenticated user: {}", u.username);
-                Some(u)
-            } else {
-                info!("Anonymous connection");
-                None
+    let user =
+        match authenticate_connection(token, &token_manager, config.allow_anonymous_access).await {
+            Ok(user_opt) => {
+                if let Some(u) = user_opt {
+                    info!("Authenticated user: {}", u.username);
+                    Some(u)
+                } else {
+                    info!("Anonymous connection");
+                    None
+                }
             }
-        }
-        Err(e) => {
-            // Log authentication failure with limited detail for security
-            info!("Authentication failed for connection: invalid token");
-            debug!("Authentication error details: {}", e);
-            
-            // Send generic error message to client (no detailed error info)
-            let error_msg = serde_json::json!({
-                "type": "error",
-                "message": "Authentication failed"
-            });
-            if let Err(send_err) = tx.send(Message::text(error_msg.to_string())) {
-                debug!("Failed to send authentication error to client: {}", send_err);
+            Err(e) => {
+                // Log authentication failure with limited detail for security
+                info!("Authentication failed for connection: invalid token");
+                debug!("Authentication error details: {}", e);
+
+                // Send generic error message to client (no detailed error info)
+                let error_msg = serde_json::json!({
+                    "type": "error",
+                    "message": "Authentication failed"
+                });
+                let _ = timeout(Duration::from_secs(1), async {
+                    ws_tx.send(Message::text(error_msg.to_string())).await?;
+                    ws_tx
+                        .send(Message::close_with(1008u16, "Authentication failed"))
+                        .await
+                })
+                .await;
+                return;
             }
-            return;
-        }
-    };
+        };
 
     // Generate client ID (use user ID if authenticated, otherwise generate new one)
     let client_id = user
@@ -92,38 +86,17 @@ pub async fn handle_ws_client(
         .map(|u| u.id.clone())
         .unwrap_or_else(|| Uuid::new_v4().to_string());
 
-    // Register the client with integrated server manager
+    let queue = match server_manager
+        .register_socket(client_id.clone(), user.clone(), client_ip)
+        .await
     {
-        let result = if let Some(user) = user.clone() {
-            server_manager
-                .register_authenticated_user(user, tx.clone(), client_ip)
-                .await
-        } else if config.allow_anonymous_access {
-            server_manager
-                .register_anonymous_user(client_id.clone(), tx.clone(), client_ip)
-                .await
-        } else {
-            info!("Anonymous access disabled: connection rejected");
-            let error_msg = serde_json::json!({
-                "type": "error",
-                "message": "Authentication required"
-            });
-            let _ = tx.send(Message::text(error_msg.to_string()));
-            return;
-        };
-
-        if let Err(e) = result {
-            info!("Failed to register client: connection rejected");
+        Ok(queue) => queue,
+        Err(e) => {
             debug!("Client registration error for {}: {}", client_id, e);
             return;
         }
-
-        info!("Client connected: {}", client_id);
-        info!(
-            "Current connections: {}",
-            server_manager.connection_count().await
-        );
-    }
+    };
+    info!("Client connected: {}", client_id);
 
     // Send a welcome message to the client
     let welcome_data = if let Some(user) = &user {
@@ -142,71 +115,65 @@ pub async fn handle_ws_client(
         })
     };
 
-    match serde_json::to_string(&welcome_data) {
-        Ok(msg_str) => {
-            if let Err(e) = tx.send(Message::text(msg_str)) {
-                debug!("Failed to send welcome message: {}", e);
+    let write = async {
+        ws_tx.send(Message::text(welcome_data.to_string())).await?;
+        match server_manager.get_recent_messages(10).await {
+            Ok(messages) => {
+                for msg in messages {
+                    match serde_json::to_string(&SocketMessage::Chat(msg)) {
+                        Ok(text) => ws_tx.send(Message::text(text)).await?,
+                        Err(e) => debug!("Failed to serialize recent message: {}", e),
+                    }
+                }
             }
+            Err(e) => debug!("Failed to get recent messages: {}", e),
         }
-        Err(e) => {
-            debug!("Failed to serialize connect message: {}", e);
+        loop {
+            if let Err(e) = ws_tx.send(queue.recv().await).await {
+                break Err::<(), _>(e);
+            }
         }
     };
 
-    // Send recent messages to the newly connected client
-    match server_manager.get_recent_messages(10).await {
-        Ok(recent_messages) => {
-            for msg in recent_messages {
-                let socket_msg = SocketMessage::Chat(msg);
-                match serde_json::to_string(&socket_msg) {
-                    Ok(msg_str) => {
-                        if let Err(e) = tx.send(Message::text(msg_str)) {
-                            debug!("Failed to send recent message: {}", e);
-                        }
-                    }
-                    Err(e) => {
-                        debug!("Failed to serialize recent message: {}", e);
-                    }
-                }
-            }
-        }
-        Err(e) => {
-            debug!("Failed to get recent messages: {}", e);
-        }
-    }
-
-    // Create message handler for this connection
-    let message_handler = MessageHandler::new(server_manager.clone());
-
-    // Handle incoming messages
-    while let Some(result) = ws_rx.next().await {
-        match result {
-            Ok(msg) => {
-                if msg.is_close() {
-                    break;
-                }
-                if msg.is_text() {
-                    if let Ok(text) = msg.to_str() {
-                        if let Err(e) = message_handler
-                            .handle_client_message(&client_id, text)
-                            .await
-                        {
-                            debug!("Message handling error from {}: {}", client_id, e);
-                        }
-                    }
-                } else if msg.is_binary() || msg.is_ping() || msg.is_pong() {
-                    server_manager.record_activity(&client_id);
-                }
-            }
-            Err(e) => {
-                debug!("WebSocket connection error: {}", e);
+    let read = async {
+        let handler = MessageHandler::new(server_manager.clone());
+        while let Some(result) = ws_rx.next().await {
+            let msg = result?;
+            if msg.is_close() {
                 break;
             }
+            if msg.is_text() {
+                if let Ok(text) = msg.to_str() {
+                    if let Err(e) = handler.handle_client_message(&client_id, text).await {
+                        debug!("Message handling error from {}: {}", client_id, e);
+                    }
+                }
+            } else if msg.is_binary() || msg.is_ping() || msg.is_pong() {
+                server_manager.record_activity(&client_id);
+            }
         }
-    }
+        Ok::<(), warp::Error>(())
+    };
+
+    let overflow = tokio::select! {
+        biased;
+        _ = queue.overflowed() => true,
+        result = write => {
+            if let Err(e) = result {
+                error!("Failed to send WebSocket message: {}", e);
+            }
+            false
+        }
+        result = read => {
+            if let Err(e) = result {
+                debug!("WebSocket connection error: {}", e);
+            }
+            false
+        }
+    };
 
     // Cleanup on disconnect
-    if let Err(e) = server_manager.unregister_user(&client_id).await {
+    if let Err(e) = server_manager.unregister_socket(&client_id, &queue).await {
         info!("Failed to cleanup client: connection cleanup error");
         debug!("Cleanup error for client {}: {}", client_id, e);
     } else {
@@ -216,5 +183,73 @@ pub async fn handle_ws_client(
             "Current connections: {}",
             server_manager.connection_count().await
         );
+    }
+
+    if overflow {
+        let close = Message::close_with(1013u16, "Outbound queue full");
+        let _ = timeout(Duration::from_secs(1), ws_tx.send(close)).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{core::ServerManager, ServerConfig};
+    use tokio::sync::mpsc;
+    use tokio_tungstenite::{connect_async, tungstenite::Message as Frame};
+    use warp::Filter;
+
+    #[tokio::test]
+    async fn full_queue_closes_only_the_slow_client() {
+        let server = Arc::new(ServerManager::new());
+        let manager = server.clone();
+        let routes = warp::ws().map(move |ws: warp::ws::Ws| {
+            let mut config = ServerConfig::for_testing();
+            config.allow_anonymous_access = true;
+            let tokens = Arc::new(TokenManager::new(&config.jwt_secret));
+            ws.on_upgrade({
+                let manager = manager.clone();
+                move |socket| {
+                    handle_ws_client(
+                        socket,
+                        manager,
+                        None,
+                        tokens,
+                        Arc::new(config),
+                        "127.0.0.1".parse().unwrap(),
+                    )
+                }
+            })
+        });
+        let (addr, run) = warp::serve(routes).bind_ephemeral(([127, 0, 0, 1], 0));
+        let listener = tokio::spawn(run);
+        let (mut slow, _) = connect_async(format!("ws://{addr}/")).await.unwrap();
+        let welcome = slow.next().await.unwrap().unwrap();
+        let data: serde_json::Value = serde_json::from_str(welcome.to_text().unwrap()).unwrap();
+        let id = data["client_id"].as_str().unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        server
+            .register_anonymous_user("fast-user".into(), tx, addr.ip())
+            .await
+            .unwrap();
+
+        for _ in 0..64 {
+            assert!(server.send_to_user(id, "queued").await.unwrap());
+        }
+        assert!(!server.send_to_user(id, "overflow").await.unwrap());
+        assert!(server.send_to_user("fast-user", "delivered").await.unwrap());
+        assert_eq!(rx.recv().await.unwrap().to_str().unwrap(), "delivered");
+
+        let close = timeout(Duration::from_secs(2), slow.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let Frame::Close(Some(frame)) = close else {
+            panic!("expected close frame")
+        };
+        assert_eq!(u16::from(frame.code), 1013);
+        assert_eq!(server.connection_count().await, 1);
+        listener.abort();
     }
 }

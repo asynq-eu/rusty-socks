@@ -7,6 +7,7 @@ pub mod message;
 pub mod message_handler;
 pub mod message_types;
 pub mod multi_tier_rate_limiter;
+pub(crate) mod outbound;
 pub mod rate_limiter;
 pub mod room;
 pub mod server;

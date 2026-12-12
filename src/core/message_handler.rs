@@ -5,6 +5,7 @@ use serde_json;
 
 use crate::core::message_types::{ClientMessage, RoomInfo, ServerMessage, UserInfo};
 use crate::core::server::SharedServerManager;
+use crate::core::outbound::Delivery;
 use crate::core::OperationType;
 use crate::security::{
     protect_user_content, clean_user_input, contains_xss_patterns,
@@ -482,7 +483,7 @@ impl MessageHandler {
 
         match self
             .server
-            .broadcast_to_room(room_id, &msg_str, Some(sender_id))
+            .broadcast(room_id, &msg_str, Some(sender_id), Delivery::RoomMessage)
             .await
         {
             Ok(sent_count) => {

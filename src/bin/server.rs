@@ -7,7 +7,7 @@ use warp::{self, Filter};
 
 use rusty_socks::auth::token::TokenManager;
 use rusty_socks::storage::token_revocation::create_memory_revocation_store;
-use rusty_socks::config::ServerConfig;
+use rusty_socks::config::{OutboundConfig, ServerConfig};
 use rusty_socks::constants::WS_PATH;
 use rusty_socks::core::thread_pool::create_thread_pool;
 use rusty_socks::core::{extract_client_ip, IpExtractionConfig, ServerManager, SharedServerManager, SharedThreadPool};
@@ -59,10 +59,16 @@ async fn main() {
     );
 
     // Create integrated server manager with rate limiting
-    let server_manager = std::sync::Arc::new(ServerManager::with_rate_limits(
-        config.max_connections_per_ip,
-        config.rate_limit_messages_per_minute,
-    ));
+    let outbound = OutboundConfig::from_env().unwrap_or_else(|e| {
+        error!("Failed to load configuration: {}", e);
+        std::process::exit(1);
+    });
+    let server_manager = Arc::new(
+        ServerManager::with_rate_limits(
+            config.max_connections_per_ip,
+            config.rate_limit_messages_per_minute,
+        ).with_outbound_config(outbound),
+    );
     info!("Server manager initialized with rate limiting");
 
     // Create thread pool

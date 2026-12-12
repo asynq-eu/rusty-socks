@@ -7,12 +7,13 @@ use tokio::time::interval;
 use warp::ws::Message as WsMessage;
 
 use crate::auth::user::User;
-use crate::core::broadcast_optimizer::BroadcastOptimizer;
+use crate::config::OutboundConfig;
+use crate::core::outbound::{Delivery, Outbound};
 use crate::core::connection::Connection;
 use crate::core::multi_tier_rate_limiter::{MultiTierRateLimiter, UserTier, OperationType};
 use crate::core::rate_limiter::RateLimiterManager;
 use crate::core::room::RoomManager;
-use crate::core::session::SessionManager;
+use crate::core::session::{Session, SessionManager};
 use crate::error::{Result, RustySocksError};
 use crate::storage::message_store::SharedMessageStore;
 
@@ -22,7 +23,7 @@ pub struct ServerManager {
     rooms: RoomManager,
     rate_limiter: Arc<RateLimiterManager>,
     multi_tier_rate_limiter: Arc<MultiTierRateLimiter>,
-    broadcast_optimizer: Arc<BroadcastOptimizer>,
+    outbound: OutboundConfig,
 }
 
 impl ServerManager {
@@ -35,15 +36,12 @@ impl ServerManager {
         let multi_tier_rate_limiter = Arc::new(MultiTierRateLimiter::new());
         multi_tier_rate_limiter.clone().start_cleanup_task();
         
-        // Create broadcast optimizer with 4 workers (optimal for most systems)
-        let broadcast_optimizer = Arc::new(BroadcastOptimizer::new(4));
-        
         Self {
             sessions: RwLock::new(SessionManager::new()),
             rooms: RoomManager::new(),
             rate_limiter,
             multi_tier_rate_limiter,
-            broadcast_optimizer,
+            outbound: OutboundConfig::default(),
         }
     }
 
@@ -56,15 +54,12 @@ impl ServerManager {
         let multi_tier_rate_limiter = Arc::new(MultiTierRateLimiter::new());
         multi_tier_rate_limiter.clone().start_cleanup_task();
         
-        // Create broadcast optimizer with 4 workers
-        let broadcast_optimizer = Arc::new(BroadcastOptimizer::new(4));
-        
         Self {
             sessions: RwLock::new(SessionManager::with_message_store(message_store)),
             rooms: RoomManager::new(),
             rate_limiter,
             multi_tier_rate_limiter,
-            broadcast_optimizer,
+            outbound: OutboundConfig::default(),
         }
     }
     
@@ -79,15 +74,12 @@ impl ServerManager {
         let multi_tier_rate_limiter = Arc::new(MultiTierRateLimiter::new());
         multi_tier_rate_limiter.clone().start_cleanup_task();
         
-        // Create broadcast optimizer with 4 workers
-        let broadcast_optimizer = Arc::new(BroadcastOptimizer::new(4));
-        
         Self {
             sessions: RwLock::new(SessionManager::new()),
             rooms: RoomManager::new(),
             rate_limiter,
             multi_tier_rate_limiter,
-            broadcast_optimizer,
+            outbound: OutboundConfig::default(),
         }
     }
 
@@ -99,11 +91,45 @@ impl ServerManager {
         self.sessions.write().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    async fn register(&self, connection: Connection) -> Result<()> {
+    pub fn with_outbound_config(mut self, config: OutboundConfig) -> Self {
+        self.outbound = config;
+        self
+    }
+
+    async fn register(&self, id: String, session: Session) -> Result<()> {
         let mut rooms = self.rooms.state.write().await;
         let mut sessions = self.sessions_mut();
-        rooms.join(connection.id.clone(), self.rooms.default_room_id().to_string())?;
-        sessions.insert(connection);
+        rooms.join(id.clone(), self.rooms.default_room_id().to_string())?;
+        sessions.insert(id, session);
+        Ok(())
+    }
+
+    pub(crate) async fn register_socket(
+        &self,
+        id: String,
+        user: Option<User>,
+        client_ip: std::net::IpAddr,
+    ) -> Result<Arc<Outbound>> {
+        let queue = Arc::new(Outbound::new(self.outbound));
+        let session = Session::Socket {
+            queue: Arc::downgrade(&queue),
+            user,
+            client_ip,
+            last_activity: std::time::Instant::now(),
+        };
+        self.register(id, session).await?;
+        Ok(queue)
+    }
+
+    pub(crate) async fn unregister_socket(&self, id: &str, socket: &Arc<Outbound>) -> Result<()> {
+        let mut rooms = self.rooms.state.write().await;
+        let mut sessions = self.sessions_mut();
+        if let Some(Session::Socket { queue, .. }) = sessions.session(id) {
+            if queue.ptr_eq(&Arc::downgrade(socket)) {
+                sessions.unregister(id)?;
+                rooms.remove_client(id);
+            }
+        }
         Ok(())
     }
 
@@ -113,7 +139,8 @@ impl ServerManager {
         sender: mpsc::UnboundedSender<WsMessage>,
         client_ip: std::net::IpAddr,
     ) -> Result<()> {
-        self.register(Connection::authenticated(user, sender, client_ip)).await
+        let connection = Connection::authenticated(user, sender, client_ip);
+        self.register(connection.id.clone(), Session::External(connection)).await
     }
 
     pub async fn register_anonymous_user(
@@ -122,13 +149,12 @@ impl ServerManager {
         sender: mpsc::UnboundedSender<WsMessage>,
         client_ip: std::net::IpAddr,
     ) -> Result<()> {
-        self.register(Connection::with_id(client_id, sender, client_ip)).await
+        let connection = Connection::with_id(client_id.clone(), sender, client_ip);
+        self.register(client_id, Session::External(connection)).await
     }
 
     pub(crate) fn record_activity(&self, id: &str) {
-        if let Some(connection) = self.sessions_mut().get_connection_mut(id) {
-            connection.update_ping();
-        }
+        self.sessions_mut().record_activity(id);
     }
 
     pub async fn unregister_user(&self, user_id: &str) -> Result<()> {
@@ -141,7 +167,7 @@ impl ServerManager {
 
     pub async fn join_room(&self, user_id: String, room_id: String) -> Result<()> {
         let mut rooms = self.rooms.state.write().await;
-        if self.sessions().get_connection(&user_id).is_none() {
+        if self.sessions().session(&user_id).is_none() {
             return Err(RustySocksError::SessionNotFound(user_id));
         }
         rooms.join(user_id, room_id)
@@ -161,44 +187,24 @@ impl ServerManager {
         message: &str,
         exclude_user: Option<&str>,
     ) -> Result<usize> {
+        self.broadcast(room_id, message, exclude_user, Delivery::Required).await
+    }
+
+    pub(crate) async fn broadcast(
+        &self,
+        room_id: &str,
+        message: &str,
+        exclude_user: Option<&str>,
+        delivery: Delivery,
+    ) -> Result<usize> {
         let members = self.rooms.get_room_members(room_id).await?;
-
-        // Prepare recipients for optimized broadcasting
-        let mut recipients = Vec::new();
-        
-        {
-            let sessions = self.sessions();
-            
-            for member_id in members {
-                // Skip excluded user
-                if let Some(ref exclude) = exclude_user {
-                    if member_id == *exclude {
-                        continue;
-                    }
-                }
-
-                // Get connection for the member
-                if let Some(connection) = sessions.get_connection(&member_id) {
-                    // Create Arc<Connection> from the existing connection
-                    let arc_connection = Arc::new(Connection {
-                        id: connection.id.clone(),
-                        sender: connection.sender.clone(),
-                        connected_at: connection.connected_at,
-                        last_ping: connection.last_ping,
-                        user: connection.user.clone(),
-                        client_ip: connection.client_ip,
-                    });
-                    recipients.push((member_id, arc_connection));
-                }
-            }
-        }
-
-        // Use optimized broadcasting
-        let stats = self.broadcast_optimizer
-            .broadcast(message, recipients)
-            .await?;
-
-        Ok(stats.sent_count)
+        let message = WsMessage::text(message);
+        let sessions = self.sessions();
+        Ok(members.iter()
+            .filter(|id| Some(id.as_str()) != exclude_user)
+            .filter_map(|id| sessions.session(id))
+            .filter(|session| session.send(message.clone(), delivery))
+            .count())
     }
 
     /// Check if user is in room and has permission to send messages
@@ -238,8 +244,8 @@ impl ServerManager {
     /// Send message to specific user
     pub async fn send_to_user(&self, user_id: &str, message: &str) -> Result<bool> {
         let sessions = self.sessions();
-        match sessions.get_connection(user_id) {
-            Some(connection) => Ok(connection.send_text(message)),
+        match sessions.session(user_id) {
+            Some(session) => Ok(session.send(WsMessage::text(message), Delivery::Required)),
             None => Err(RustySocksError::SessionNotFound(user_id.to_string())),
         }
     }
@@ -344,8 +350,8 @@ impl ServerManager {
     /// Determine user tier based on authentication and role
     pub async fn determine_user_tier(&self, user_id: &str) -> UserTier {
         let sessions = self.sessions();
-        if let Some(connection) = sessions.get_connection(user_id) {
-            if let Some(user) = &connection.user {
+        if let Some(connection) = sessions.session(user_id) {
+            if let Some(user) = connection.user() {
                 match user.global_role {
                     Some(crate::auth::user::UserRole::Owner) |
                     Some(crate::auth::user::UserRole::Admin) => UserTier::Privileged,
@@ -364,7 +370,7 @@ impl ServerManager {
     /// Get user's IP address from connection
     pub async fn get_user_ip(&self, user_id: &str) -> Option<std::net::IpAddr> {
         let sessions = self.sessions();
-        sessions.get_connection(user_id).map(|conn| conn.client_ip)
+        sessions.session(user_id).map(Session::ip)
     }
 
     /// Store a message
@@ -421,5 +427,35 @@ mod tests {
         server.register_anonymous_user(id.into(), tx, ip).await.unwrap();
         server.cleanup_stale_connections(Duration::ZERO).await.unwrap();
         assert_eq!(server.get_user_rooms(id).await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn stalled_socket_does_not_hold_up_room_broadcasts() {
+        let config = OutboundConfig {
+            capacity: 2usize.try_into().unwrap(),
+            ..OutboundConfig::default()
+        };
+        let server = ServerManager::new().with_outbound_config(config);
+        let ip = "127.0.0.1".parse().unwrap();
+        let slow = server.register_socket("slow".into(), None, ip).await.unwrap();
+        let fast = server.register_socket("fast".into(), None, ip).await.unwrap();
+        let room = server.rooms.default_room_id();
+
+        tokio::time::timeout(Duration::from_secs(2), async {
+            for n in 0..1000 {
+                let text = n.to_string();
+                let sent = server.broadcast_to_room(room, &text, None).await.unwrap();
+                assert_eq!(sent, if n < 2 { 2 } else { 1 });
+                assert_eq!(fast.recv().await.to_str().unwrap(), text);
+            }
+            slow.overflowed().await;
+        }).await.unwrap();
+
+        let replacement = server.register_socket("slow".into(), None, ip).await.unwrap();
+        server.unregister_socket("slow", &slow).await.unwrap();
+        server.cleanup_stale_connections(Duration::ZERO).await.unwrap();
+        assert_eq!(server.connection_count().await, 2);
+        assert!(server.send_to_user("slow", "still here").await.unwrap());
+        assert_eq!(replacement.recv().await.to_str().unwrap(), "still here");
     }
 }
