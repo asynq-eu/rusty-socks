@@ -1,4 +1,4 @@
-use rusty_socks::core::{MessageHandler, ServerManager};
+use rusty_socks::core::{MessageHandler, ServerManager, ThreadPool};
 use std::sync::Arc;
 use tokio::{
     sync::mpsc,
@@ -52,4 +52,38 @@ async fn idle_connections_stay_registered_until_the_receiver_closes() {
     .await
     .unwrap();
     assert!(manager.get_user_rooms(id).await.unwrap().is_empty());
+}
+
+#[test]
+fn cancel_frees_slot() {
+    const CAPACITY: usize = 8;
+    let pool = ThreadPool::new(2, CAPACITY).unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    for _ in 0..2 {
+        let tasks: Vec<_> = (0..CAPACITY)
+            .map(|_| pool.execute(std::future::pending::<()>()).unwrap())
+            .collect();
+        assert_eq!(pool.active_task_count().unwrap(), CAPACITY);
+        assert!(pool.execute(async {}).is_none());
+        for task in &tasks {
+            task.abort();
+        }
+        for task in tasks {
+            assert!(rt.block_on(task).unwrap_err().is_cancelled());
+        }
+        assert_eq!(pool.active_task_count().unwrap(), 0);
+    }
+}
+
+#[test]
+fn errors_and_panics_free_slots() {
+    let pool = ThreadPool::new(2, 1).unwrap();
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let task = pool.execute(async { Err::<(), _>("error") }).unwrap();
+    assert_eq!(rt.block_on(task).unwrap(), Err("error"));
+    assert_eq!(pool.active_task_count().unwrap(), 0);
+
+    let task = pool.execute(async { panic!("failed task") }).unwrap();
+    assert!(rt.block_on(task).unwrap_err().is_panic());
+    assert_eq!(pool.active_task_count().unwrap(), 0);
 }

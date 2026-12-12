@@ -28,6 +28,15 @@ pub struct ThreadPool {
     max_tasks_per_second: usize,
 }
 
+struct TaskSlot(Arc<Mutex<usize>>);
+
+impl Drop for TaskSlot {
+    fn drop(&mut self) {
+        let mut count = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        *count -= 1;
+    }
+}
+
 impl ThreadPool {
     /// Create a new thread pool with the specified number of worker threads and DoS protection
     ///
@@ -122,25 +131,17 @@ impl ThreadPool {
             return None;
         }
 
-        // Increment active task count
         *active_count += 1;
-        let active_tasks_clone = Arc::clone(&self.active_tasks);
+        drop(active_count);
 
-        // Spawn the task, wrapping it to track completion
-        let handle = self.runtime.spawn(async move {
-            let result = future.await;
-
-            // Decrement the active task count when done
-            if let Ok(mut count) = active_tasks_clone.lock() {
-                *count = count.saturating_sub(1);
-            }
-
-            result
-        });
-
-        Some(handle)
+        // Reserve before spawning so cancellation before the first poll also releases the slot.
+        let slot = TaskSlot(Arc::clone(&self.active_tasks));
+        Some(self.runtime.spawn(async move {
+            let _slot = slot;
+            future.await
+        }))
     }
-    
+
     /// Check if task submission rate is within limits
     fn check_task_rate_limit(&self) -> bool {
         let now = Instant::now();
