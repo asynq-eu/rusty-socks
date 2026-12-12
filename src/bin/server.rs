@@ -243,29 +243,22 @@ async fn main() {
 
     // Start the server with optional TLS
     if config.enable_tls {
-        // TLS configuration
-        let _tls_config = if let (Some(cert_path), Some(key_path)) = (&config.tls_cert_path, &config.tls_key_path) {
-            info!("Loading TLS configuration...");
-            match TlsConfigBuilder::new(cert_path.clone(), key_path.clone()).build() {
-                Ok(tls_config) => {
-                    info!("TLS configuration loaded successfully");
-                    tls_config
-                },
-                Err(e) => {
-                    error!("Failed to load TLS configuration: {}", e);
-                    std::process::exit(1);
-                }
-            }
-        } else {
+        let (Some(cert_path), Some(key_path)) = (&config.tls_cert_path, &config.tls_key_path) else {
             error!("TLS is enabled but certificate or key path is missing");
             std::process::exit(1);
         };
 
+        info!("Loading TLS configuration...");
+        if let Err(e) = TlsConfigBuilder::new(cert_path.clone(), key_path.clone()).build() {
+            error!("Failed to load TLS configuration: {}", e);
+            std::process::exit(1);
+        }
+
         info!("Starting SECURE Rusty Socks server (HTTPS/WSS) on {}", addr);
         warp::serve(routes)
             .tls()
-            .cert_path(config.tls_cert_path.as_ref().unwrap())
-            .key_path(config.tls_key_path.as_ref().unwrap())
+            .cert_path(cert_path)
+            .key_path(key_path)
             .run(addr)
             .await;
     } else {

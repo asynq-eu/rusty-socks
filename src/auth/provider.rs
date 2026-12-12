@@ -187,7 +187,11 @@ impl ApiKeyAuthProvider {
     
     /// Load API keys from a configuration source
     pub fn load_from_config(&mut self, _config_path: &str) -> Result<()> {
-        // Add a demo API key for development
+        self.add_demo_key();
+        Ok(())
+    }
+
+    fn add_demo_key(&mut self) {
         let demo_user = AuthenticatedUser {
             user_id: "api_user_1".to_string(),
             username: "API User".to_string(),
@@ -198,8 +202,6 @@ impl ApiKeyAuthProvider {
         };
         
         self.add_api_key("demo-api-key-12345".to_string(), demo_user);
-        
-        Ok(())
     }
 }
 
@@ -353,7 +355,7 @@ impl AuthManagerBuilder {
     /// Create an API key-only auth manager
     pub fn api_key_only() -> AuthManager {
         let mut provider = ApiKeyAuthProvider::new();
-        provider.load_from_config("").unwrap(); // Load demo keys
+        provider.add_demo_key();
         
         AuthManager::new()
             .add_provider(Box::new(provider))
@@ -362,7 +364,7 @@ impl AuthManagerBuilder {
     /// Create a multi-provider auth manager (JWT + API keys)
     pub fn multi_provider(jwt_secret: String) -> AuthManager {
         let mut api_provider = ApiKeyAuthProvider::new();
-        api_provider.load_from_config("").unwrap();
+        api_provider.add_demo_key();
         
         AuthManager::new()
             .add_provider(Box::new(JwtAuthProvider::new(jwt_secret)))

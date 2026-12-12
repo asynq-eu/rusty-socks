@@ -413,34 +413,16 @@ impl RoomManager {
     
     /// Check if user is banned from a room
     pub async fn is_user_banned(&self, user_id: &str, room_id: &str) -> Result<bool> {
-        let rooms = &self.state.read().await.rooms;
-        match rooms.get(room_id) {
-            Some(room) => {
-                if let Some(ban_expiry) = room.banned_users.get(user_id) {
-                    // Check if ban is permanent (None) or still active
-                    Ok(ban_expiry.is_none() || ban_expiry.unwrap() > chrono::Utc::now())
-                } else {
-                    Ok(false)
-                }
-            }
-            None => Err(RustySocksError::RoomNotFound),
-        }
+        let state = self.state.read().await;
+        let room = state.rooms.get(room_id).ok_or(RustySocksError::RoomNotFound)?;
+        Ok(room.is_banned(user_id))
     }
     
     /// Check if user is muted in a room
     pub async fn is_user_muted(&self, user_id: &str, room_id: &str) -> Result<bool> {
-        let rooms = &self.state.read().await.rooms;
-        match rooms.get(room_id) {
-            Some(room) => {
-                if let Some(mute_expiry) = room.muted_users.get(user_id) {
-                    // Check if mute is permanent (None) or still active
-                    Ok(mute_expiry.is_none() || mute_expiry.unwrap() > chrono::Utc::now())
-                } else {
-                    Ok(false)
-                }
-            }
-            None => Err(RustySocksError::RoomNotFound),
-        }
+        let state = self.state.read().await;
+        let room = state.rooms.get(room_id).ok_or(RustySocksError::RoomNotFound)?;
+        Ok(room.is_muted(user_id))
     }
     
     /// Get user role in a specific room

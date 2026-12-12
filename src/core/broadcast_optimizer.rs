@@ -188,7 +188,7 @@ impl<T: serde::Serialize> SerializationCache<T> {
     pub fn new(capacity: usize) -> Self {
         Self {
             cache: Arc::new(RwLock::new(lru::LruCache::new(
-                std::num::NonZeroUsize::new(capacity).unwrap()
+                std::num::NonZeroUsize::new(capacity).unwrap_or(std::num::NonZeroUsize::MIN)
             ))),
             _phantom: std::marker::PhantomData,
         }
@@ -265,6 +265,14 @@ mod tests {
         assert_eq!(stats.sent_count, 2);
     }
     
+    #[tokio::test]
+    async fn zero_capacity_keeps_only_the_last_entry() {
+        let cache = SerializationCache::<u32>::new(0);
+        cache.get_or_serialize("one", &1).await.unwrap();
+        cache.get_or_serialize("two", &2).await.unwrap();
+        assert_eq!(cache.cache.read().await.len(), 1);
+    }
+
     #[tokio::test]
     async fn test_serialization_cache() {
         let cache = SerializationCache::<String>::new(10);

@@ -282,7 +282,7 @@ impl MessageHandler {
                     code: "INVALID_ROOM_ID".to_string(),
                     message: "Invalid room ID. Room names can only contain letters, numbers, hyphens, and underscores.".to_string(),
                 };
-                let error_str = serde_json::to_string(&error_msg).unwrap();
+                let error_str = serde_json::to_string(&error_msg)?;
                 self.send_to_user_safe(sender_id, &error_str, "error message").await;
                 return Err(RustySocksError::ValidationError("Invalid room ID".to_string()));
             }
@@ -300,7 +300,7 @@ impl MessageHandler {
                 code: "RATE_LIMITED".to_string(),
                 message: "Room management rate limit exceeded. Please wait before joining/leaving rooms.".to_string(),
             };
-            let msg_str = serde_json::to_string(&error_msg).unwrap();
+            let msg_str = serde_json::to_string(&error_msg)?;
             self.send_to_user_safe(sender_id, &msg_str, "rate limit error").await;
             return Err(RustySocksError::Forbidden);
         }
@@ -315,7 +315,7 @@ impl MessageHandler {
                     message: format!("Joined room: {}", cleaned_room_id),
                     data: None,
                 };
-                let msg_str = serde_json::to_string(&success_msg).unwrap();
+                let msg_str = serde_json::to_string(&success_msg)?;
                 self.send_to_user_safe(sender_id, &msg_str, "success message").await;
 
                 // Notify room members
@@ -324,7 +324,7 @@ impl MessageHandler {
                     user_id: sender_id.to_string(),
                     username: protect_user_content(&self.server.get_user_info(sender_id).await.unwrap_or_else(|| "Unknown".to_string())),
                 };
-                let notification_str = serde_json::to_string(&join_notification).unwrap();
+                let notification_str = serde_json::to_string(&join_notification)?;
                 self.broadcast_to_room_safe(&cleaned_room_id, &notification_str, Some(sender_id), "join notification").await;
 
                 Ok(())
@@ -334,7 +334,7 @@ impl MessageHandler {
                     code: "JOIN_FAILED".to_string(),
                     message: format!("Failed to join room: {}", e),
                 };
-                let msg_str = serde_json::to_string(&error_msg).unwrap();
+                let msg_str = serde_json::to_string(&error_msg)?;
                 self.send_to_user_safe(sender_id, &msg_str, "success message").await;
                 Err(e)
             }
@@ -355,7 +355,7 @@ impl MessageHandler {
                 code: "RATE_LIMITED".to_string(),
                 message: "Room management rate limit exceeded. Please wait before joining/leaving rooms.".to_string(),
             };
-            let msg_str = serde_json::to_string(&error_msg).unwrap();
+            let msg_str = serde_json::to_string(&error_msg)?;
             self.send_to_user_safe(sender_id, &msg_str, "rate limit error").await;
             return Err(RustySocksError::Forbidden);
         }
@@ -367,7 +367,7 @@ impl MessageHandler {
                     user_id: sender_id.to_string(),
                     username: self.server.get_user_info(sender_id).await.unwrap_or_else(|| "Unknown".to_string()),
                 };
-                let notification_str = serde_json::to_string(&leave_notification).unwrap();
+                let notification_str = serde_json::to_string(&leave_notification)?;
                 self.broadcast_to_room_safe(room_id, &notification_str, Some(sender_id), "leave notification").await;
 
                 Ok(())
@@ -377,7 +377,7 @@ impl MessageHandler {
                     code: "LEAVE_FAILED".to_string(),
                     message: format!("Failed to leave room: {}", e),
                 };
-                let msg_str = serde_json::to_string(&error_msg).unwrap();
+                let msg_str = serde_json::to_string(&error_msg)?;
                 self.send_to_user_safe(sender_id, &msg_str, "success message").await;
                 Err(e)
             }
@@ -399,7 +399,7 @@ impl MessageHandler {
                     code: "INVALID_MESSAGE".to_string(),
                     message: validation_error.clone(),
                 };
-                let error_str = serde_json::to_string(&error_msg).unwrap();
+                let error_str = serde_json::to_string(&error_msg)?;
                 self.send_to_user_safe(sender_id, &error_str, "validation error").await;
                 return Err(RustySocksError::ValidationError(validation_error));
             }
@@ -430,7 +430,7 @@ impl MessageHandler {
                 code: "RATE_LIMITED".to_string(),
                 message: status_msg,
             };
-            let error_str = serde_json::to_string(&error_msg).unwrap();
+            let error_str = serde_json::to_string(&error_msg)?;
             self.send_to_user_safe(sender_id, &error_str, "rate limit error").await;
             
             log::info!("Rate limit exceeded for user {} (tier: {:?})", sender_id, user_tier);
@@ -448,7 +448,7 @@ impl MessageHandler {
                     code: "FORBIDDEN".to_string(),
                     message: "You don't have permission to send messages in this room. You may be banned, muted, or not a member.".to_string(),
                 };
-                let error_str = serde_json::to_string(&error_msg).unwrap();
+                let error_str = serde_json::to_string(&error_msg)?;
                 self.send_to_user_safe(sender_id, &error_str, "error message").await;
                 return Err(RustySocksError::Forbidden);
             }
@@ -458,7 +458,7 @@ impl MessageHandler {
                     code: "PERMISSION_CHECK_FAILED".to_string(),
                     message: format!("Failed to check permissions: {}", e),
                 };
-                let error_str = serde_json::to_string(&error_msg).unwrap();
+                let error_str = serde_json::to_string(&error_msg)?;
                 self.send_to_user_safe(sender_id, &error_str, "error message").await;
                 return Err(e);
             }
@@ -479,7 +479,7 @@ impl MessageHandler {
             timestamp: chrono::Utc::now(),
         };
 
-        let msg_str = serde_json::to_string(&room_message).unwrap();
+        let msg_str = serde_json::to_string(&room_message)?;
 
         match self
             .server
@@ -498,7 +498,7 @@ impl MessageHandler {
                     code: "SEND_FAILED".to_string(),
                     message: format!("Failed to send message: {}", e),
                 };
-                let error_str = serde_json::to_string(&error_msg).unwrap();
+                let error_str = serde_json::to_string(&error_msg)?;
                 self.send_to_user_safe(sender_id, &error_str, "error message").await;
                 Err(e)
             }
@@ -520,7 +520,7 @@ impl MessageHandler {
                     code: "INVALID_MESSAGE".to_string(),
                     message: validation_error.clone(),
                 };
-                let error_str = serde_json::to_string(&error_msg).unwrap();
+                let error_str = serde_json::to_string(&error_msg)?;
                 self.send_to_user_safe(sender_id, &error_str, "validation error").await;
                 return Err(RustySocksError::ValidationError(validation_error));
             }
@@ -538,7 +538,7 @@ impl MessageHandler {
                 code: "RATE_LIMITED".to_string(),
                 message: "Private message rate limit exceeded. Please slow down.".to_string(),
             };
-            let error_str = serde_json::to_string(&error_msg).unwrap();
+            let error_str = serde_json::to_string(&error_msg)?;
             self.send_to_user_safe(sender_id, &error_str, "rate limit error").await;
             return Err(RustySocksError::Forbidden);
         }
@@ -549,7 +549,7 @@ impl MessageHandler {
             timestamp: chrono::Utc::now(),
         };
 
-        let msg_str = serde_json::to_string(&private_message).unwrap();
+        let msg_str = serde_json::to_string(&private_message)?;
 
         match self.server.send_to_user(target_user_id, &msg_str).await {
             Ok(_) => Ok(()),
@@ -558,7 +558,7 @@ impl MessageHandler {
                     code: "SEND_FAILED".to_string(),
                     message: format!("Failed to send private message: {}", e),
                 };
-                let error_str = serde_json::to_string(&error_msg).unwrap();
+                let error_str = serde_json::to_string(&error_msg)?;
                 self.send_to_user_safe(sender_id, &error_str, "error message").await;
                 Err(e)
             }
@@ -584,7 +584,7 @@ impl MessageHandler {
                 code: "RATE_LIMITED".to_string(),
                 message: "Room creation rate limit exceeded. Please wait before creating another room.".to_string(),
             };
-            let msg_str = serde_json::to_string(&error_msg).unwrap();
+            let msg_str = serde_json::to_string(&error_msg)?;
             self.send_to_user_safe(sender_id, &msg_str, "rate limit error").await;
             return Err(RustySocksError::Forbidden);
         }
@@ -605,7 +605,7 @@ impl MessageHandler {
                 code: "PERMISSION_DENIED".to_string(),
                 message: "You don't have permission to create rooms".to_string(),
             };
-            let msg_str = serde_json::to_string(&error_msg).unwrap();
+            let msg_str = serde_json::to_string(&error_msg)?;
             self.send_to_user_safe(sender_id, &msg_str, "permission denied").await;
             return Err(RustySocksError::PermissionDenied(
                 "User lacks CreateRooms permission".to_string()
@@ -653,7 +653,7 @@ impl MessageHandler {
                     code: error_code.to_string(),
                     message: error_msg.to_string(),
                 };
-                let msg_str = serde_json::to_string(&error_response).unwrap();
+                let msg_str = serde_json::to_string(&error_response)?;
                 self.send_to_user_safe(sender_id, &msg_str, "validation error").await;
                 return Err(RustySocksError::ValidationError(error_msg.to_string()));
             }
@@ -665,7 +665,7 @@ impl MessageHandler {
                 code: "INVALID_NAME".to_string(),
                 message: "Room name cannot be empty".to_string(),
             };
-            let msg_str = serde_json::to_string(&error_msg).unwrap();
+            let msg_str = serde_json::to_string(&error_msg)?;
             self.send_to_user_safe(sender_id, &msg_str, "validation error").await;
             return Err(RustySocksError::ValidationError(
                 "Empty room name".to_string()
@@ -680,7 +680,7 @@ impl MessageHandler {
                 code: "INVALID_PATTERN".to_string(),
                 message: "Room name contains invalid patterns".to_string(),
             };
-            let msg_str = serde_json::to_string(&error_msg).unwrap();
+            let msg_str = serde_json::to_string(&error_msg)?;
             self.send_to_user_safe(sender_id, &msg_str, "validation error").await;
             return Err(RustySocksError::ValidationError(
                 "Path traversal attempt in room name".to_string()
@@ -693,7 +693,7 @@ impl MessageHandler {
                 code: "NAME_TOO_SHORT".to_string(),
                 message: "Room name must be at least 2 characters long".to_string(),
             };
-            let msg_str = serde_json::to_string(&error_msg).unwrap();
+            let msg_str = serde_json::to_string(&error_msg)?;
             self.send_to_user_safe(sender_id, &msg_str, "validation error").await;
             return Err(RustySocksError::ValidationError(
                 "Room name too short".to_string()
@@ -707,7 +707,7 @@ impl MessageHandler {
                     code: "INVALID_MAX_MEMBERS".to_string(),
                     message: "Max members must be between 1 and 1000".to_string(),
                 };
-                let msg_str = serde_json::to_string(&error_msg).unwrap();
+                let msg_str = serde_json::to_string(&error_msg)?;
                 self.send_to_user_safe(sender_id, &msg_str, "validation error").await;
                 return Err(RustySocksError::ValidationError(
                     "Invalid max members value".to_string()
@@ -721,7 +721,7 @@ impl MessageHandler {
                     message: format!("Room '{}' created", validated_room_name),
                     data: Some(serde_json::json!({ "room_id": room_id })),
                 };
-                let msg_str = serde_json::to_string(&success_msg).unwrap();
+                let msg_str = serde_json::to_string(&success_msg)?;
                 self.send_to_user_safe(sender_id, &msg_str, "success message").await;
                 log::info!("User {} created room '{}' ({})", sender_id, validated_room_name, room_id);
                 Ok(())
@@ -731,7 +731,7 @@ impl MessageHandler {
                     code: "CREATE_FAILED".to_string(),
                     message: "Failed to create room due to server error".to_string(),
                 };
-                let msg_str = serde_json::to_string(&error_msg).unwrap();
+                let msg_str = serde_json::to_string(&error_msg)?;
                 self.send_to_user_safe(sender_id, &msg_str, "error message").await;
                 log::warn!("Failed to create room for user {}: {}", sender_id, e);
                 Err(e)
@@ -755,7 +755,7 @@ impl MessageHandler {
             .collect();
 
         let response = ServerMessage::RoomList { rooms };
-        let msg_str = serde_json::to_string(&response).unwrap();
+        let msg_str = serde_json::to_string(&response)?;
         self.send_to_user_safe(sender_id, &msg_str, "room list response").await;
         Ok(())
     }
@@ -784,7 +784,7 @@ impl MessageHandler {
                     room_id: room_id.to_string(),
                     members,
                 };
-                let msg_str = serde_json::to_string(&response).unwrap();
+                let msg_str = serde_json::to_string(&response)?;
                 self.send_to_user_safe(sender_id, &msg_str, "success message").await;
                 Ok(())
             }
@@ -793,7 +793,7 @@ impl MessageHandler {
                     code: "GET_MEMBERS_FAILED".to_string(),
                     message: format!("Failed to get room members: {}", e),
                 };
-                let msg_str = serde_json::to_string(&error_msg).unwrap();
+                let msg_str = serde_json::to_string(&error_msg)?;
                 self.send_to_user_safe(sender_id, &msg_str, "success message").await;
                 Err(e)
             }
@@ -818,7 +818,7 @@ impl MessageHandler {
                     code: "FORBIDDEN".to_string(),
                     message: "You don't have permission to manage roles in this room".to_string(),
                 };
-                let msg_str = serde_json::to_string(&error_msg).unwrap();
+                let msg_str = serde_json::to_string(&error_msg)?;
                 self.send_to_user_safe(sender_id, &msg_str, "success message").await;
                 return Err(RustySocksError::Forbidden);
             }
@@ -827,7 +827,7 @@ impl MessageHandler {
                     code: "PERMISSION_CHECK_FAILED".to_string(),
                     message: format!("Failed to check permissions: {}", e),
                 };
-                let msg_str = serde_json::to_string(&error_msg).unwrap();
+                let msg_str = serde_json::to_string(&error_msg)?;
                 self.send_to_user_safe(sender_id, &msg_str, "success message").await;
                 return Err(e);
             }
@@ -845,7 +845,7 @@ impl MessageHandler {
                     code: "INVALID_ROLE".to_string(),
                     message: format!("Invalid role: {}. Valid roles: owner, admin, moderator, member, guest", role),
                 };
-                let msg_str = serde_json::to_string(&error_msg).unwrap();
+                let msg_str = serde_json::to_string(&error_msg)?;
                 self.send_to_user_safe(sender_id, &msg_str, "success message").await;
                 return Err(RustySocksError::MessageParseError("Invalid role".to_string()));
             }
@@ -862,7 +862,7 @@ impl MessageHandler {
                         "new_role": role
                     })),
                 };
-                let msg_str = serde_json::to_string(&success_msg).unwrap();
+                let msg_str = serde_json::to_string(&success_msg)?;
                 self.send_to_user_safe(sender_id, &msg_str, "success message").await;
                 Ok(())
             }
@@ -871,7 +871,7 @@ impl MessageHandler {
                     code: "SET_ROLE_FAILED".to_string(),
                     message: format!("Failed to set role: {}", e),
                 };
-                let msg_str = serde_json::to_string(&error_msg).unwrap();
+                let msg_str = serde_json::to_string(&error_msg)?;
                 self.send_to_user_safe(sender_id, &msg_str, "success message").await;
                 Err(e)
             }
@@ -898,7 +898,7 @@ impl MessageHandler {
                 code: "RATE_LIMITED".to_string(),
                 message: "Moderation action rate limit exceeded. Please wait before performing another action.".to_string(),
             };
-            let msg_str = serde_json::to_string(&error_msg).unwrap();
+            let msg_str = serde_json::to_string(&error_msg)?;
             self.send_to_user_safe(sender_id, &msg_str, "rate limit error").await;
             return Err(RustySocksError::Forbidden);
         }
@@ -912,7 +912,7 @@ impl MessageHandler {
                     code: "FORBIDDEN".to_string(),
                     message: "You don't have permission to ban users in this room".to_string(),
                 };
-                let msg_str = serde_json::to_string(&error_msg).unwrap();
+                let msg_str = serde_json::to_string(&error_msg)?;
                 self.send_to_user_safe(sender_id, &msg_str, "success message").await;
                 return Err(RustySocksError::Forbidden);
             }
@@ -921,7 +921,7 @@ impl MessageHandler {
                     code: "PERMISSION_CHECK_FAILED".to_string(),
                     message: format!("Failed to check permissions: {}", e),
                 };
-                let msg_str = serde_json::to_string(&error_msg).unwrap();
+                let msg_str = serde_json::to_string(&error_msg)?;
                 self.send_to_user_safe(sender_id, &msg_str, "success message").await;
                 return Err(e);
             }
@@ -930,8 +930,8 @@ impl MessageHandler {
         // Ban the user
         match self.server.ban_user(sender_id, room_id, user_id, duration_hours).await {
             Ok(_) => {
-                let ban_type = if duration_hours.is_some() {
-                    format!("for {} hours", duration_hours.unwrap())
+                let ban_type = if let Some(hours) = duration_hours {
+                    format!("for {} hours", hours)
                 } else {
                     "permanently".to_string()
                 };
@@ -944,7 +944,7 @@ impl MessageHandler {
                         "duration_hours": duration_hours
                     })),
                 };
-                let msg_str = serde_json::to_string(&success_msg).unwrap();
+                let msg_str = serde_json::to_string(&success_msg)?;
                 self.send_to_user_safe(sender_id, &msg_str, "success message").await;
                 
                 // Notify the banned user if they're online
@@ -952,7 +952,7 @@ impl MessageHandler {
                     code: "BANNED".to_string(),
                     message: format!("You have been banned from room {} {}", room_id, ban_type),
                 };
-                let notification_str = serde_json::to_string(&ban_notification).unwrap();
+                let notification_str = serde_json::to_string(&ban_notification)?;
                 self.send_to_user_safe(user_id, &notification_str, "notification").await;
                 
                 Ok(())
@@ -962,7 +962,7 @@ impl MessageHandler {
                     code: "BAN_FAILED".to_string(),
                     message: format!("Failed to ban user: {}", e),
                 };
-                let msg_str = serde_json::to_string(&error_msg).unwrap();
+                let msg_str = serde_json::to_string(&error_msg)?;
                 self.send_to_user_safe(sender_id, &msg_str, "success message").await;
                 Err(e)
             }
@@ -983,7 +983,7 @@ impl MessageHandler {
                 code: "RATE_LIMITED".to_string(),
                 message: "Moderation action rate limit exceeded. Please wait before performing another action.".to_string(),
             };
-            let msg_str = serde_json::to_string(&error_msg).unwrap();
+            let msg_str = serde_json::to_string(&error_msg)?;
             self.send_to_user_safe(sender_id, &msg_str, "rate limit error").await;
             return Err(RustySocksError::Forbidden);
         }
@@ -997,7 +997,7 @@ impl MessageHandler {
                     code: "FORBIDDEN".to_string(),
                     message: "You don't have permission to kick users from this room".to_string(),
                 };
-                let msg_str = serde_json::to_string(&error_msg).unwrap();
+                let msg_str = serde_json::to_string(&error_msg)?;
                 self.send_to_user_safe(sender_id, &msg_str, "success message").await;
                 return Err(RustySocksError::Forbidden);
             }
@@ -1006,7 +1006,7 @@ impl MessageHandler {
                     code: "PERMISSION_CHECK_FAILED".to_string(),
                     message: format!("Failed to check permissions: {}", e),
                 };
-                let msg_str = serde_json::to_string(&error_msg).unwrap();
+                let msg_str = serde_json::to_string(&error_msg)?;
                 self.send_to_user_safe(sender_id, &msg_str, "success message").await;
                 return Err(e);
             }
@@ -1022,7 +1022,7 @@ impl MessageHandler {
                         "room_id": room_id
                     })),
                 };
-                let msg_str = serde_json::to_string(&success_msg).unwrap();
+                let msg_str = serde_json::to_string(&success_msg)?;
                 self.send_to_user_safe(sender_id, &msg_str, "success message").await;
                 
                 // Notify the kicked user if they're online
@@ -1030,7 +1030,7 @@ impl MessageHandler {
                     code: "KICKED".to_string(),
                     message: format!("You have been kicked from room {}", room_id),
                 };
-                let notification_str = serde_json::to_string(&kick_notification).unwrap();
+                let notification_str = serde_json::to_string(&kick_notification)?;
                 self.send_to_user_safe(user_id, &notification_str, "notification").await;
                 
                 Ok(())
@@ -1040,7 +1040,7 @@ impl MessageHandler {
                     code: "KICK_FAILED".to_string(),
                     message: format!("Failed to kick user: {}", e),
                 };
-                let msg_str = serde_json::to_string(&error_msg).unwrap();
+                let msg_str = serde_json::to_string(&error_msg)?;
                 self.send_to_user_safe(sender_id, &msg_str, "success message").await;
                 Err(e)
             }
