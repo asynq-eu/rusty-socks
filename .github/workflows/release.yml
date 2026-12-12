@@ -14,15 +14,15 @@ jobs:
         include:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
-            artifact_name: rusty-socks
+            artifact_name: rusty_socks
             asset_name: rusty-socks-linux-x86_64
           - os: windows-latest
             target: x86_64-pc-windows-msvc
-            artifact_name: rusty-socks.exe
+            artifact_name: rusty_socks.exe
             asset_name: rusty-socks-windows-x86_64.exe
           - os: macos-latest
             target: x86_64-apple-darwin
-            artifact_name: rusty-socks
+            artifact_name: rusty_socks
             asset_name: rusty-socks-macos-x86_64
 
     steps:
@@ -44,11 +44,16 @@ jobs:
         RUSTY_SOCKS_JWT_SECRET: build-time-secret-not-used-in-runtime-32chars
         RUSTY_SOCKS_CSRF_SECRET: build-time-csrf-secret-not-used-runtime-32
     
+    - name: Prepare release binary
+      shell: bash
+      run: cp "target/${{ matrix.target }}/release/${{ matrix.artifact_name }}" "${{ matrix.asset_name }}"
+
     - name: Upload artifact
-      uses: actions/upload-artifact@v3
+      uses: actions/upload-artifact@v7
       with:
         name: ${{ matrix.asset_name }}
-        path: target/${{ matrix.target }}/release/${{ matrix.artifact_name }}
+        path: ${{ matrix.asset_name }}
+        if-no-files-found: error
 
   release:
     name: Create Release
@@ -58,15 +63,16 @@ jobs:
     - uses: actions/checkout@v4
     
     - name: Download artifacts
-      uses: actions/download-artifact@v3
+      uses: actions/download-artifact@v8
+      with:
+        path: dist
+        merge-multiple: true
     
     - name: Create Release
       uses: softprops/action-gh-release@v1
       with:
-        files: |
-          rusty-socks-linux-x86_64/rusty-socks
-          rusty-socks-windows-x86_64.exe/rusty-socks.exe
-          rusty-socks-macos-x86_64/rusty-socks
+        files: dist/rusty-socks-*
+        fail_on_unmatched_files: true
         generate_release_notes: true
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
