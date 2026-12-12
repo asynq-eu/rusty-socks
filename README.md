@@ -1,9 +1,10 @@
 # Rusty Socks
 
-[![CI](https://github.com/egdavid/rusty-socks/workflows/CI/badge.svg)](https://github.com/egdavid/rusty-socks/actions)
+[![Release v0.2.2](https://img.shields.io/badge/release-v0.2.2-blue.svg)](https://github.com/asynq-eu/rusty-socks/releases/tag/v0.2.2)
+[![CI](https://github.com/asynq-eu/rusty-socks/actions/workflows/rust.yml/badge.svg)](https://github.com/asynq-eu/rusty-socks/actions)
 [![Crates.io](https://img.shields.io/crates/v/rusty-socks.svg)](https://crates.io/crates/rusty-socks)
 [![Documentation](https://docs.rs/rusty-socks/badge.svg)](https://docs.rs/rusty-socks)
-[![License](https://img.shields.io/crates/l/rusty-socks.svg)](https://github.com/egdavid/rusty-socks/blob/main/LICENSE)
+[![License](https://img.shields.io/crates/l/rusty-socks.svg)](https://github.com/asynq-eu/rusty-socks/blob/main/LICENSE)
 [![Downloads](https://img.shields.io/crates/d/rusty-socks.svg)](https://crates.io/crates/rusty-socks)
 
 A high-performance, production-ready WebSocket server written in Rust, designed for real-time applications across gaming, finance, chat, and other domains requiring fast, secure communication.
@@ -43,7 +44,7 @@ The server is built on the following components:
 
 ## Prerequisites
 
-- Rust (1.63.0 or newer)
+- Rust (stable)
 - Cargo package manager
 
 ## Installation
@@ -51,7 +52,7 @@ The server is built on the following components:
 Clone the repository and build the project:
 
 ```bash
-git clone https://github.com/egdavid/rusty-socks.git
+git clone --branch v0.2.2 https://github.com/asynq-eu/rusty-socks.git
 cd rusty-socks
 cargo build --release
 ```
