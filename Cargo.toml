@@ -34,7 +34,7 @@ warp = { version = "0.3", features = ["tls"] }
 env_logger = "0.10"
 futures-util = "0.3"
 dotenvy = "0.15"
-argon2 = "0.5"
+argon2 = "0.6"
 rand = "0.8.6"
 lru = "0.18.2"
 tokio-rustls = "0.24"
