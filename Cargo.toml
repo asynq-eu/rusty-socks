@@ -21,7 +21,7 @@ chrono = { version = "0.4", features = ["serde"] }
 base64 = "0.22"
 async-trait = "0.1"
 url = "2.5.9"
-sha2 = "0.10"
+sha2 = "0.11"
 # Force newer time to address RUSTSEC-2026-0009 (transitive via x509-parser, jsonwebtoken)
 time = "0.3.47"
 
